@@ -66,7 +66,11 @@ Only the files the library needs are copied into your project, and the zip is le
 
 Run the same command again, and every file is replaced. A file you changed is saved to a `.bak` first. osal is updated only when ask needs a newer one, and your `osal_config.h` keeps its settings.
 
-By default you get the newest code on `main`. To hold a project on one version, add `--ref` with a commit from this repository's history to the same command.
+By default you get the newest code on `main`. To hold a project on one version, add `--ref` with a commit:
+
+```bash
+libnima nimaltd/ask --ref 1366d4d
+```
 
 ### Or copy the files in by hand
 
