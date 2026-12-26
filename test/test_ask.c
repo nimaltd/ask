@@ -266,9 +266,9 @@ static void loop(void)
     if (ask_rx_read(&rx))
     {
         TEST_ASSERT_LESS_THAN_UINT32(PRESSES_MAX, presses);
-        TEST_ASSERT_TRUE(rx.held);
-        codes[presses]      = rx.code;
-        codes_bits[presses] = rx.bits;
+        TEST_ASSERT_TRUE(rx.data.held);
+        codes[presses]      = rx.data.code;
+        codes_bits[presses] = rx.data.bits;
         presses++;
     }
 }
@@ -686,9 +686,9 @@ static void test_rx_init_sets_the_timer_up(void)
     TEST_ASSERT_EQUAL_UINT32(TIM_ICPSC_DIV1, input.ICPrescaler);
     TEST_ASSERT_EQUAL_UINT32(slave.TriggerFilter, input.ICFilter);
     TEST_ASSERT_EQUAL_UINT32(ASK_RING, ring_len);
-    TEST_ASSERT_EQUAL_PTR(rx.ring, ring);
-    TEST_ASSERT_FALSE(rx.held);
-    TEST_ASSERT_EQUAL_UINT8(0U, rx.bits);
+    TEST_ASSERT_EQUAL_PTR(rx.priv.ring, ring);
+    TEST_ASSERT_FALSE(rx.data.held);
+    TEST_ASSERT_EQUAL_UINT8(0U, rx.data.bits);
 }
 
 static void test_rx_filter_is_shorter_than_the_shortest_pulse_at_every_clock(void)
@@ -741,7 +741,7 @@ static void test_rx_init_says_when_the_hal_refuses(void)
     for (refuse = 1; refuse <= 3; refuse++)
     {
         TEST_ASSERT_EQUAL_INT(ASK_ERR_HAL, ask_rx_init(&rx, &rx_htim, 48U));
-        TEST_ASSERT_NULL(rx.htim);
+        TEST_ASSERT_NULL(rx.priv.htim);
         TEST_ASSERT_FALSE(ask_rx_read(&rx));
     }
 }
@@ -752,16 +752,16 @@ static void test_an_ev1527_key_is_one_press(void)
     run(50U * MS);
     ev1527(0xA5C3F1U, 350U, 5U);
     expect_press(0xA5C3F1U);
-    TEST_ASSERT_UINT16_WITHIN(2U, 350U, rx.unit_us);
-    TEST_ASSERT_TRUE(rx.held);
+    TEST_ASSERT_UINT16_WITHIN(2U, 350U, rx.data.unit_us);
+    TEST_ASSERT_TRUE(rx.data.held);
 
     run(100U * MS);
-    TEST_ASSERT_TRUE(rx.held);
+    TEST_ASSERT_TRUE(rx.data.held);
     run(150U * MS);
-    TEST_ASSERT_FALSE(rx.held);
+    TEST_ASSERT_FALSE(rx.data.held);
 
     /* The code stays, for a program that looks later. */
-    TEST_ASSERT_EQUAL_HEX32(0xA5C3F1U, rx.code);
+    TEST_ASSERT_EQUAL_HEX32(0xA5C3F1U, rx.data.code);
     TEST_ASSERT_EQUAL_UINT32(0U, presses);
 }
 
@@ -773,9 +773,9 @@ static void test_held_ends_200_ms_after_the_last_frame(void)
     expect_press(0x0055FFU);
 
     run(195U * MS);
-    TEST_ASSERT_TRUE(rx.held);
+    TEST_ASSERT_TRUE(rx.data.held);
     run(5U * MS);
-    TEST_ASSERT_FALSE(rx.held);
+    TEST_ASSERT_FALSE(rx.data.held);
 }
 
 static void test_a_handle_with_rubbish_in_it(void)
@@ -784,8 +784,8 @@ static void test_a_handle_with_rubbish_in_it(void)
     (void)memset(&rx, 0xFF, sizeof(rx));
     (void)memset(&tx, 0xFF, sizeof(tx));
     rx_ready();
-    TEST_ASSERT_FALSE(rx.held);
-    TEST_ASSERT_EQUAL_UINT8(0U, rx.bits);
+    TEST_ASSERT_FALSE(rx.data.held);
+    TEST_ASSERT_EQUAL_UINT8(0U, rx.data.bits);
     ev1527(0xA5C3F1U, 350U, 4U);
     expect_press(0xA5C3F1U);
 
@@ -801,7 +801,7 @@ static void test_a_pt2262_key_is_one_press(void)
     pt2262(0x0055FFU, 420U, 4U);
     run(SECOND);
     expect_press(0x0055FFU);
-    TEST_ASSERT_UINT16_WITHIN(2U, 420U, rx.unit_us);
+    TEST_ASSERT_UINT16_WITHIN(2U, 420U, rx.data.unit_us);
 }
 
 static void test_a_press_needs_two_whole_frames(void)
@@ -835,9 +835,9 @@ static void test_every_unit_and_every_length(void)
             run(300U * MS);
 
             TEST_ASSERT_EQUAL_UINT32(1U, presses);
-            TEST_ASSERT_EQUAL_HEX32(code, rx.code);
-            TEST_ASSERT_EQUAL_UINT8(bits, rx.bits);
-            TEST_ASSERT_UINT16_WITHIN(1U, unit, rx.unit_us);
+            TEST_ASSERT_EQUAL_HEX32(code, rx.data.code);
+            TEST_ASSERT_EQUAL_UINT8(bits, rx.data.bits);
+            TEST_ASSERT_UINT16_WITHIN(1U, unit, rx.data.unit_us);
         }
     }
 }
@@ -855,7 +855,7 @@ static void test_a_receiver_that_bends_the_pulses(void)
         ev1527(0x5A0FE7U, 350U, 6U);
         run(300U * MS);
         expect_press(0x5A0FE7U);
-        TEST_ASSERT_UINT16_WITHIN(5U, 350U, rx.unit_us);
+        TEST_ASSERT_UINT16_WITHIN(5U, 350U, rx.data.unit_us);
     }
 }
 
@@ -863,10 +863,10 @@ static void test_a_key_held_down_is_one_press(void)
 {
     rx_ready();
     ev1527(0x00000FU, 350U, 100U);
-    TEST_ASSERT_TRUE(rx.held);
+    TEST_ASSERT_TRUE(rx.data.held);
     expect_press(0x00000FU);
     run(300U * MS);
-    TEST_ASSERT_FALSE(rx.held);
+    TEST_ASSERT_FALSE(rx.data.held);
 }
 
 static void test_a_key_pressed_again_is_another_press(void)
@@ -941,7 +941,7 @@ static void test_a_frame_lost_while_the_key_is_down(void)
         ev1527(0xABCDE1U, 350U, 3U);
     }
     expect_press(0xABCDE1U);
-    TEST_ASSERT_TRUE(rx.held);
+    TEST_ASSERT_TRUE(rx.data.held);
 }
 
 static void test_a_frame_that_comes_once_is_no_press(void)
@@ -1113,7 +1113,7 @@ static void test_an_hour_of_noise_is_no_press(void)
     rx_ready();
     noise(3600U * SECOND);
     TEST_ASSERT_EQUAL_UINT32(0U, presses);
-    TEST_ASSERT_FALSE(rx.held);
+    TEST_ASSERT_FALSE(rx.data.held);
 }
 
 static void test_a_press_out_of_the_noise(void)
@@ -1190,9 +1190,9 @@ static void test_two_presses_found_in_one_go_come_one_by_one(void)
     drive(true, 100U);
 
     TEST_ASSERT_TRUE(ask_rx_read(&rx));
-    TEST_ASSERT_EQUAL_HEX32(0x3CU, rx.code);
+    TEST_ASSERT_EQUAL_HEX32(0x3CU, rx.data.code);
     TEST_ASSERT_TRUE(ask_rx_read(&rx));
-    TEST_ASSERT_EQUAL_HEX32(0xC3U, rx.code);
+    TEST_ASSERT_EQUAL_HEX32(0xC3U, rx.data.code);
     TEST_ASSERT_FALSE(ask_rx_read(&rx));
 }
 
@@ -1203,9 +1203,9 @@ static void test_the_tick_goes_round(void)
     rx_ready();
     ev1527(0x777777U, 350U, 20U);
     expect_press(0x777777U);
-    TEST_ASSERT_TRUE(rx.held);
+    TEST_ASSERT_TRUE(rx.data.held);
     run(300U * MS);
-    TEST_ASSERT_FALSE(rx.held);
+    TEST_ASSERT_FALSE(rx.data.held);
 }
 
 /*
@@ -1415,9 +1415,9 @@ static void test_the_receiver_reads_what_the_transmitter_sends(void)
         run(800U * MS);
 
         TEST_ASSERT_EQUAL_UINT32(1U, presses);
-        TEST_ASSERT_EQUAL_HEX32(code, rx.code);
-        TEST_ASSERT_EQUAL_UINT8(bits, rx.bits);
-        TEST_ASSERT_EQUAL_UINT16(unit, rx.unit_us);
+        TEST_ASSERT_EQUAL_HEX32(code, rx.data.code);
+        TEST_ASSERT_EQUAL_UINT8(bits, rx.data.bits);
+        TEST_ASSERT_EQUAL_UINT16(unit, rx.data.unit_us);
     }
 }
 

@@ -152,7 +152,7 @@ int main(void)
         if (ask_rx_read(&rx))
         {
             /* Once for each press. */
-            printf("%lX, %u bits\r\n", (unsigned long)rx.code, rx.bits);
+            printf("%lX, %u bits\r\n", (unsigned long)rx.data.code, rx.data.bits);
         }
 
         /* ... the rest of the loop ... */
@@ -162,11 +162,11 @@ int main(void)
 
 `ask_rx_read()` never waits. The DMA keeps the pulses meanwhile, but not for ever: **call it at least every 50 ms** for a remote with a short pulse of 350 us, which is what most have. Every 20 ms is enough for the fast ones too. A loop that comes later misses presses.
 
-`rx.code` stays until the next press. `rx.held` is true while the key is down, and goes back to false 200 ms after the last of it was received, at the next `ask_rx_read()`. So a light that is on while the key is down is one line:
+`rx.data.code` stays until the next press. `rx.data.held` is true while the key is down, and goes back to false 200 ms after the last of it was received, at the next `ask_rx_read()`. So a light that is on while the key is down is one line:
 
 ```c
 ask_rx_read(&rx);
-HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, (rx.held && (rx.code == MY_KEY)) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, (rx.data.held && (rx.data.code == MY_KEY)) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 ```
 
 ### What is in a code
@@ -226,11 +226,11 @@ What was received is all that sending needs:
 ```c
 if (ask_rx_read(&rx))
 {
-    ask_tx_send(&tx, rx.code, rx.bits, rx.unit_us, 8);
+    ask_tx_send(&tx, rx.data.code, rx.data.bits, rx.data.unit_us, 8);
 }
 ```
 
-Keep `code`, `bits` and `unit_us` in flash or an EEPROM, and the board is a copy of the remote. Mind that a receiver beside the transmitter hears it as well: here it would send its own code again and again. Look at which code came before you send, or read and drop what comes while you send.
+Keep `rx.data` in flash or an EEPROM, and the board is a copy of the remote. Mind that a receiver beside the transmitter hears it as well: here it would send its own code again and again. Look at which code came before you send, or read and drop what comes while you send.
 
 ### What it does not do
 
@@ -275,10 +275,10 @@ Use a handle from one thread only, and not from an interrupt, apart from `ask_tx
 
 | In an `ask_rx_t` | What it is |
 |---|---|
-| `code` | The last key, its last bit in bit 0 |
-| `bits` | How many bits it has, and 0 before the first key |
-| `unit_us` | Its short pulse in us, a quarter of a bit |
-| `held` | The key is still down |
+| `data.code` | The last key, its last bit in bit 0 |
+| `data.bits` | How many bits it has, and 0 before the first key |
+| `data.unit_us` | Its short pulse in us, a quarter of a bit |
+| `data.held` | The key is still down |
 
 | Macro | What it is |
 |---|---|
@@ -332,14 +332,14 @@ Version 3 is kept as the release [3.0.3](https://github.com/nimaltd/ask/releases
 | `ask_t`, for both ways | `ask_rx_t` and `ask_tx_t` |
 | `ask_init(&ask)`, with the `fn_` pointers of the struct set to your functions | `ask_rx_init(&rx, &htim3, 84)` and `ask_tx_init(&tx, &htim4, 84, TIM_CHANNEL_1)` |
 | `ask_pinchange_callback(&ask)` from the EXTI | Nothing. The DMA takes the pulses, and the EXTI can go |
-| `ask_available(&ask)`, `ask_read_bytes(&ask, data)`, `ask_reset_available(&ask)` | `ask_rx_read(&rx)`, then `rx.code` and `rx.bits` |
-| `ask_wait(&ask)`, until the key is up | `rx.held`, false when it is |
-| `ask_read_time_of_bit(&ask)` | `rx.unit_us`, a quarter of it |
+| `ask_available(&ask)`, `ask_read_bytes(&ask, data)`, `ask_reset_available(&ask)` | `ask_rx_read(&rx)`, then `rx.data.code` and `rx.data.bits` |
+| `ask_wait(&ask)`, until the key is up | `rx.data.held`, false when it is |
+| `ask_read_time_of_bit(&ask)` | `rx.data.unit_us`, a quarter of it |
 | `ask_send_bytes(&ask, data, len, bit_us, times)` | `ask_tx_send(&tx, code, bits, bit_us / 4, times)` |
 | Bytes, `data[0]` sent first | One number, `(data[0] << 16) \| (data[1] << 8) \| data[2]` for 24 bits |
-| `ask_checkChannelLast4Bit(code, ref, 3)` | `(rx.code >> 4) == (ref >> 4)`, then `rx.code & 0xF` is the key |
-| `ask_checkChannelLast8Bit(code, ref, 3)` | `(rx.code >> 8) == (ref >> 8)`, then `rx.code & 0xFF` is the key |
-| A code again and again while the key is down | Once for each press, and `rx.held` |
+| `ask_checkChannelLast4Bit(code, ref, 3)` | `(rx.data.code >> 4) == (ref >> 4)`, then `rx.data.code & 0xF` is the key |
+| `ask_checkChannelLast8Bit(code, ref, 3)` | `(rx.data.code >> 8) == (ref >> 8)`, then `rx.data.code & 0xFF` is the key |
+| A code again and again while the key is down | Once for each press, and `rx.data.held` |
 | `ask_config.h` | Nothing. The length and the speed of a code are found by themselves |
 
 In CubeMX, the receiver's pin becomes channel 1 of a timer, and the transmitter's a PWM channel.
@@ -352,7 +352,7 @@ The [changelog](CHANGELOG.md) lists what is fixed.
 
 **`ASK_ERR_INVALID` from `ask_rx_init()`.** The DMA of channel 1 is missing, its Mode is Normal, or a Data Width is Word. On TIM2 and TIM5 CubeMX chooses Word by itself. Both have to be Half Word.
 
-**No error, and no key comes.** Older CubeMX versions call `MX_DMA_Init()` after the timer's init, which leaves the DMA dead: move it up, before `MX_TIMx_Init()`. Then look at `rx.ring` in the debugger. Numbers that change all the time are the receiver's noise, so the wiring and the DMA are right, and it is the remote: another frequency, or a rolling code. Numbers that stand still are the wiring or the DMA.
+**No error, and no key comes.** Older CubeMX versions call `MX_DMA_Init()` after the timer's init, which leaves the DMA dead: move it up, before `MX_TIMx_Init()`. Then look at `rx.priv.ring` in the debugger. Numbers that change all the time are the receiver's noise, so the wiring and the DMA are right, and it is the remote: another frequency, or a rolling code. Numbers that stand still are the wiring or the DMA.
 
 **Keys come only from near by.** The antenna, 17.3 cm of straight wire for 433.92 MHz, and the supply: a receiver hears a switching regulator or a display beside it louder than the remote.
 

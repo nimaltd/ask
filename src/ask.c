@@ -109,8 +109,8 @@ ask_err_t ask_rx_init(ask_rx_t *handle, TIM_HandleTypeDef *htim, uint16_t mhz)
     /* Runs once. A check that fails breaks out to the one return at the end. */
     do
     {
-        handle->hdma = htim->hdma[TIM_DMA_ID_CC1];
-        if ((mhz < ASK_MHZ_MIN) || !ask_rx_dma_ok(handle->hdma))
+        handle->priv.hdma = htim->hdma[TIM_DMA_ID_CC1];
+        if ((mhz < ASK_MHZ_MIN) || !ask_rx_dma_ok(handle->priv.hdma))
         {
             break;
         }
@@ -143,15 +143,15 @@ ask_err_t ask_rx_init(ask_rx_t *handle, TIM_HandleTypeDef *htim, uint16_t mhz)
         /* The DMA writes each pulse into the ring, round and round, with no CPU. */
         if ((HAL_TIM_SlaveConfigSynchro(htim, &slave) != HAL_OK) ||
             (HAL_TIM_IC_ConfigChannel(htim, &input, TIM_CHANNEL_1) != HAL_OK) ||
-            (HAL_TIM_IC_Start_DMA(htim, TIM_CHANNEL_1, (uint32_t *)handle->ring,
+            (HAL_TIM_IC_Start_DMA(htim, TIM_CHANNEL_1, (uint32_t *)handle->priv.ring,
                                   (uint16_t)(ASK_RING * ASK_DMA_STEP)) != HAL_OK))
         {
             err = ASK_ERR_HAL;
             break;
         }
 
-        handle->htim = htim;
-        err          = ASK_ERR_NONE;
+        handle->priv.htim = htim;
+        err               = ASK_ERR_NONE;
     }
     while (false);
 
@@ -177,24 +177,24 @@ bool ask_rx_read(ask_rx_t *handle)
 
     assert_param(handle != NULL);
 
-    if (handle->htim != NULL)
+    if (handle->priv.htim != NULL)
     {
         /* Before the new frames. The last one of a press has no edge after its
            gap, so it ends with the first edge of the next press, however much
            later. Forgotten here, it is not taken for a second press. */
-        if ((HAL_GetTick() - handle->last_tick) > ASK_RELEASE_MS)
+        if ((HAL_GetTick() - handle->priv.last_tick) > ASK_RELEASE_MS)
         {
-            handle->held      = false;
-            handle->last_bits = 0U;
+            handle->data.held      = false;
+            handle->priv.last_bits = 0U;
         }
 
         /* Where the DMA writes next. Its counter runs down. */
-        end = (ASK_RING - (__HAL_DMA_GET_COUNTER(handle->hdma) / ASK_DMA_STEP)) % ASK_RING;
+        end = (ASK_RING - (__HAL_DMA_GET_COUNTER(handle->priv.hdma) / ASK_DMA_STEP)) % ASK_RING;
 
-        while (!pressed && (handle->next != end))
+        while (!pressed && (handle->priv.next != end))
         {
-            i            = handle->next;
-            handle->next = (uint8_t)((i + 1U) % ASK_RING);
+            i                 = handle->priv.next;
+            handle->priv.next = (uint8_t)((i + 1U) % ASK_RING);
 
             /* A frame ends with a gap, and is read back from there. Left alone
                when the DMA may have written over its start, or the start of a
@@ -246,9 +246,9 @@ ask_err_t ask_tx_init(ask_tx_t *handle, TIM_HandleTypeDef *htim, uint16_t mhz, u
         err = ASK_ERR_HAL;
         if (HAL_TIM_PWM_Start(htim, channel) == HAL_OK)
         {
-            handle->htim    = htim;
-            handle->channel = channel;
-            err             = ASK_ERR_NONE;
+            handle->priv.htim    = htim;
+            handle->priv.channel = channel;
+            err                  = ASK_ERR_NONE;
         }
     }
 
@@ -309,7 +309,7 @@ ask_err_t ask_tx_send_nb(ask_tx_t *handle, uint32_t code, uint8_t bits, uint16_t
     /* Runs once. A check that fails breaks out to the one return at the end. */
     do
     {
-        if ((handle->htim == NULL) || (bits < ASK_BITS_MIN) || (bits > ASK_BITS_MAX) ||
+        if ((handle->priv.htim == NULL) || (bits < ASK_BITS_MIN) || (bits > ASK_BITS_MAX) ||
             (unit_us < ASK_UNIT_MIN) || (unit_us > ASK_UNIT_MAX) || (times == 0U))
         {
             break;
@@ -323,35 +323,35 @@ ask_err_t ask_tx_send_nb(ask_tx_t *handle, uint32_t code, uint8_t bits, uint16_t
 
         /* It starts with the pulse and the gap alone, as the first of its frames
            but with no bits, so a receiver knows where the first bit is. */
-        handle->code    = code;
-        handle->bits    = bits;
-        handle->unit_us = unit_us;
-        handle->frames  = (uint16_t)times + 1U;
-        handle->slot    = bits;
+        handle->priv.code    = code;
+        handle->priv.bits    = bits;
+        handle->priv.unit_us = unit_us;
+        handle->priv.frames  = (uint16_t)times + 1U;
+        handle->priv.slot    = bits;
 
         /* Twice the time it takes, and a few ms for a short one. */
-        slots         = ((uint32_t)times * ((uint32_t)bits + ASK_GAP_BITS)) + ASK_GAP_BITS;
-        handle->limit = (slots * ASK_BIT_UNITS * unit_us / 500U) + 10U;
-        handle->start = HAL_GetTick();
-        handle->busy  = true;
+        slots              = ((uint32_t)times * ((uint32_t)bits + ASK_GAP_BITS)) + ASK_GAP_BITS;
+        handle->priv.limit = (slots * ASK_BIT_UNITS * unit_us / 500U) + 10U;
+        handle->priv.start = HAL_GetTick();
+        handle->priv.busy  = true;
 
         /* A period of the timer is a bit. The counter stands still meanwhile, so
            an interrupt in the middle cannot let out half a frame. */
-        handle->htim->Instance->CR1 &= ~TIM_CR1_CEN;
-        __HAL_TIM_SET_AUTORELOAD(handle->htim, (ASK_BIT_UNITS * (uint32_t)unit_us) - 1U);
+        handle->priv.htim->Instance->CR1 &= ~TIM_CR1_CEN;
+        __HAL_TIM_SET_AUTORELOAD(handle->priv.htim, (ASK_BIT_UNITS * (uint32_t)unit_us) - 1U);
 
         /* The channel takes a new compare value when a period starts, so one is
            under way and the next is always ready. The update starts the first. */
         high = ask_tx_slot(handle);
-        __HAL_TIM_SET_COMPARE(handle->htim, handle->channel, high);
-        handle->htim->Instance->EGR = TIM_EGR_UG;
+        __HAL_TIM_SET_COMPARE(handle->priv.htim, handle->priv.channel, high);
+        handle->priv.htim->Instance->EGR = TIM_EGR_UG;
         high = ask_tx_slot(handle);
-        __HAL_TIM_SET_COMPARE(handle->htim, handle->channel, high);
+        __HAL_TIM_SET_COMPARE(handle->priv.htim, handle->priv.channel, high);
 
         /* The update raised the flag as well, and no period is over yet. */
-        __HAL_TIM_CLEAR_FLAG(handle->htim, TIM_FLAG_UPDATE);
-        __HAL_TIM_ENABLE_IT(handle->htim, TIM_IT_UPDATE);
-        handle->htim->Instance->CR1 |= TIM_CR1_CEN;
+        __HAL_TIM_CLEAR_FLAG(handle->priv.htim, TIM_FLAG_UPDATE);
+        __HAL_TIM_ENABLE_IT(handle->priv.htim, TIM_IT_UPDATE);
+        handle->priv.htim->Instance->CR1 |= TIM_CR1_CEN;
         err = ASK_ERR_NONE;
     }
     while (false);
@@ -373,13 +373,13 @@ ask_err_t ask_tx_process(ask_tx_t *handle)
 
     assert_param(handle != NULL);
 
-    if (handle->htim != NULL)
+    if (handle->priv.htim != NULL)
     {
-        if (!handle->busy)
+        if (!handle->priv.busy)
         {
-            err = handle->result;
+            err = handle->priv.result;
         }
-        else if ((HAL_GetTick() - handle->start) <= handle->limit)
+        else if ((HAL_GetTick() - handle->priv.start) <= handle->priv.limit)
         {
             err = ASK_ERR_BUSY;
         }
@@ -388,8 +388,8 @@ ask_err_t ask_tx_process(ask_tx_t *handle)
             /* Without the interrupt the timer repeats one bit for ever, and keeps
                every other remote around off the air. */
             ask_tx_stop(handle);
-            handle->result = ASK_ERR_TIMEOUT;
-            err            = ASK_ERR_TIMEOUT;
+            handle->priv.result = ASK_ERR_TIMEOUT;
+            err                 = ASK_ERR_TIMEOUT;
         }
     }
 
@@ -406,21 +406,21 @@ void ask_tx_irq(ask_tx_t *handle)
 {
     assert_param(handle != NULL);
 
-    if (handle->busy)
+    if (handle->priv.busy)
     {
-        if (handle->frames != 0U)
+        if (handle->priv.frames != 0U)
         {
             /* A bit has just started. This one is for after it, so there is a
                whole bit's time to get here, 1.4 ms with a unit of 350 us. */
             uint32_t high = ask_tx_slot(handle);
 
-            __HAL_TIM_SET_COMPARE(handle->htim, handle->channel, high);
+            __HAL_TIM_SET_COMPARE(handle->priv.htim, handle->priv.channel, high);
         }
         else
         {
             /* The last part of the last gap is under way, and the line is low. */
             ask_tx_stop(handle);
-            handle->result = ASK_ERR_NONE;
+            handle->priv.result = ASK_ERR_NONE;
         }
     }
 }
@@ -466,7 +466,7 @@ static bool ask_rx_dma_ok(const DMA_HandleTypeDef *hdma)
  */
 static uint32_t ask_rx_pulse(const ask_rx_t *handle, uint32_t place)
 {
-    return handle->ring[place % ASK_RING];
+    return handle->priv.ring[place % ASK_RING];
 }
 
 /*****************************************************************************************************/
@@ -550,19 +550,20 @@ static bool ask_rx_frame(ask_rx_t *handle, uint32_t code, uint8_t bits, uint16_t
 {
     /* A frame has no checksum, so it has to come twice in a row. Remotes send it
        4 times for the shortest press. */
-    bool twice   = (bits == handle->last_bits) && (code == handle->last_code);
-    bool pressed = twice && (!handle->held || (bits != handle->bits) || (code != handle->code));
+    bool twice   = (bits == handle->priv.last_bits) && (code == handle->priv.last_code);
+    bool pressed = twice && (!handle->data.held || (bits != handle->data.bits) ||
+                             (code != handle->data.code));
 
-    handle->last_bits = bits;
-    handle->last_code = code;
-    handle->last_tick = HAL_GetTick();
+    handle->priv.last_bits = bits;
+    handle->priv.last_code = code;
+    handle->priv.last_tick = HAL_GetTick();
 
     if (pressed)
     {
-        handle->code    = code;
-        handle->bits    = bits;
-        handle->unit_us = unit_us;
-        handle->held    = true;
+        handle->data.code    = code;
+        handle->data.bits    = bits;
+        handle->data.unit_us = unit_us;
+        handle->data.held    = true;
     }
 
     return pressed;
@@ -577,26 +578,27 @@ static bool ask_rx_frame(ask_rx_t *handle, uint32_t code, uint8_t bits, uint16_t
  */
 static uint32_t ask_tx_slot(ask_tx_t *handle)
 {
-    uint8_t  slot = handle->slot;
+    uint8_t  slot = handle->priv.slot;
     uint32_t high = 0U;
 
     /* The bits, first one first, then the pulse, then the gap. */
-    if (slot <= handle->bits)
+    if (slot <= handle->priv.bits)
     {
-        high = handle->unit_us;
-        if ((slot < handle->bits) && (((handle->code >> (handle->bits - 1U - slot)) & 1U) != 0U))
+        high = handle->priv.unit_us;
+        if ((slot < handle->priv.bits) &&
+            (((handle->priv.code >> (handle->priv.bits - 1U - slot)) & 1U) != 0U))
         {
             high *= 3U;
         }
     }
 
     slot++;
-    if (slot == (handle->bits + ASK_GAP_BITS))
+    if (slot == (handle->priv.bits + ASK_GAP_BITS))
     {
-        slot           = 0U;
-        handle->frames = (uint16_t)(handle->frames - 1U);
+        slot                = 0U;
+        handle->priv.frames = (uint16_t)(handle->priv.frames - 1U);
     }
-    handle->slot = slot;
+    handle->priv.slot = slot;
 
     return high;
 }
@@ -609,7 +611,7 @@ static uint32_t ask_tx_slot(ask_tx_t *handle)
  */
 static void ask_tx_stop(ask_tx_t *handle)
 {
-    __HAL_TIM_DISABLE_IT(handle->htim, TIM_IT_UPDATE);
-    __HAL_TIM_SET_COMPARE(handle->htim, handle->channel, 0U);
-    handle->busy = false;
+    __HAL_TIM_DISABLE_IT(handle->priv.htim, TIM_IT_UPDATE);
+    __HAL_TIM_SET_COMPARE(handle->priv.htim, handle->priv.channel, 0U);
+    handle->priv.busy = false;
 }

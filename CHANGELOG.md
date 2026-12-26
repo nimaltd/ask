@@ -24,6 +24,8 @@ with its new one, under "Coming from version 3".
 - Receiving and sending are apart, `ask_rx_t` and `ask_tx_t`, each on a timer of its
   own, so a project can have one, the other or both.
 - Errors are an `ask_err_t`, not a `bool`.
+- **What a receiver holds is in groups**: the last key in `data`, so `rx.data.code`, and
+  what the library keeps for itself in `priv`.
 - The licence is Apache 2.0. It was GPL or a commercial one.
 
 ### Fixed

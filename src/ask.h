@@ -74,27 +74,47 @@ typedef enum
 
 /*****************************************************************************************************/
 /**
+ * @brief The last key.
+ */
+typedef struct
+{
+    uint32_t code;    /**< The last key, its last bit in bit 0.  */
+    uint16_t unit_us; /**< The unit of the last key in us.       */
+    uint8_t  bits;    /**< Bits in code, 0 before the first key. */
+    bool     held;    /**< The key is still down.                */
+
+} ask_rx_data_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief What the library keeps for itself. Not yours to read or to change.
+ */
+typedef struct
+{
+    TIM_HandleTypeDef *htim;          /**< The timer, NULL until ask_rx_init() works.           */
+    DMA_HandleTypeDef *hdma;          /**< The DMA of its channel 1.                            */
+    __IO uint16_t     ring[ASK_RING]; /**< The length of each pulse in us, from the DMA.        */
+    uint32_t          last_code;      /**< The code of the last frame.                          */
+    uint32_t          last_tick;      /**< The HAL_GetTick() of the last frame.                 */
+    uint8_t           last_bits;      /**< Bits in last_code, 0 once no frame came for a while. */
+    uint8_t           next;           /**< The next pulse of ring to look at.                   */
+
+} ask_rx_priv_t;
+
+/*****************************************************************************************************/
+/**
  * @brief One receiver. Declare one and hand it to ask_rx_init().
  */
 typedef struct
 {
-    TIM_HandleTypeDef *htim;          /**< The timer, NULL until ask_rx_init() works.          */
-    DMA_HandleTypeDef *hdma;          /**< The DMA of its channel 1.                           */
-    __IO uint16_t     ring[ASK_RING]; /**< The length of each pulse in us, from the DMA.       */
-    uint32_t          code;           /**< The last key, its last bit in bit 0.                */
-    uint32_t          last_code;      /**< The code of the last frame.                         */
-    uint32_t          last_tick;      /**< The HAL_GetTick() of the last frame.                */
-    uint16_t          unit_us;        /**< The unit of the last key in us.                     */
-    uint8_t           bits;           /**< Bits in code, 0 before the first key.               */
-    uint8_t           last_bits;      /**< Bits in last_code, 0 once no frame came for a while. */
-    uint8_t           next;           /**< The next pulse of ring to look at.                  */
-    bool              held;           /**< The key is still down.                              */
+    ask_rx_data_t data; /**< The last key, for you to read. */
+    ask_rx_priv_t priv; /**< The library's own.             */
 
 } ask_rx_t;
 
 /*****************************************************************************************************/
 /**
- * @brief One transmitter. Declare one and hand it to ask_tx_init().
+ * @brief What the library keeps for itself. Not yours to read or to change.
  */
 typedef struct
 {
@@ -109,6 +129,16 @@ typedef struct
     __IO uint16_t     frames;  /**< Frames left to hand out.                     */
     __IO bool         busy;    /**< A code is going out.                         */
     ask_err_t         result;  /**< How the last one ended.                      */
+
+} ask_tx_priv_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief One transmitter. Declare one and hand it to ask_tx_init().
+ */
+typedef struct
+{
+    ask_tx_priv_t priv; /**< The library's own. */
 
 } ask_tx_t;
 
