@@ -69,7 +69,7 @@ Run the same command again, and every file is replaced. A file you changed is sa
 By default you get the newest code on `main`. To hold a project on one version, add `--ref` with a commit:
 
 ```bash
-libnima nimaltd/ask --ref 1366d4d
+libnima nimaltd/ask --ref eb750ed
 ```
 
 ### Or copy the files in by hand
