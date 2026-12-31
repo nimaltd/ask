@@ -73,7 +73,7 @@ Run the same command again. Every file is replaced, and your settings in `ask_co
 By default you get the newest code on `main`. To hold a project on one version, add `--ref` with a commit:
 
 ```bash
-libnima nimaltd/ask --ref 722a1cc
+libnima nimaltd/ask --ref 8e0badf
 ```
 
 ### Or copy the files in by hand
