@@ -7,7 +7,7 @@
 name: ask
 version: 4.0.0
 version_header: src/ask_version.h
-description: Receive and send the codes of 315 and 433 MHz remotes, EV1527, PT2262, HT12E, HCS301 and raw pulses, with a timer and its DMA, on the STM32 HAL
+description: Receive and send the codes of 315 and 433 MHz remotes, EV1527, PT2262, HT12E, HCS301, Somfy RTS and raw pulses, with a timer and its DMA, on the STM32 HAL
 repository: https://github.com/nimaltd/ask
 license: Apache-2.0
 

@@ -49,11 +49,10 @@
 #define WAVE_MAX            20000U
 
 /* Every argument that is a pointer, each tried with a NULL. */
-#if (ASK_USE_HCS301 == 1U)
-#define NULL_CALLS          20
-#else
-#define NULL_CALLS          16
-#endif
+#define NULL_CALLS          26
+
+/* The pulses of a Somfy's frame: 7 and the long one before 56 bits, and a few over. */
+#define SOMFY_MAX           160U
 
 /*
  * ****************************************************************************************************
@@ -112,6 +111,13 @@ static uint16_t raw[RAW_MAX];
 #if (ASK_USE_HCS301 == 1U)
 static ask_hcs301_t null_remote;
 #endif
+
+#if (ASK_USE_SOMFY == 1U)
+static ask_somfy_t null_somfy;
+#endif
+
+/* A frame of a Somfy, a high, a low and so on, for a test to spoil. */
+static uint32_t somfy[SOMFY_MAX];
 
 static const uint16_t raw_good[4] = { 300U, 900U, 900U, 300U };
 
@@ -630,6 +636,107 @@ static void hcs301(uint32_t code, uint32_t hop, uint32_t unit, uint32_t frames)
 
             air(one ? unit : (2U * unit), (one ? (2U * unit) : unit) + end);
         }
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Make a frame of a Somfy, and say how many pulses it has. sent is what goes out, its first
+ *        bit in bit 55, and a 1 is low first.
+ */
+static uint32_t somfy_make(uint64_t sent, uint32_t syncs, uint32_t unit, uint32_t gap)
+{
+    uint32_t at = 0U;
+
+    while (at < (2U * syncs))
+    {
+        somfy[at] = 4U * unit;
+        at++;
+    }
+    somfy[at] = 4600U;
+    at++;
+    somfy[at] = unit;
+
+    for (uint32_t i = 0U; i < 112U; i++)
+    {
+        bool one = (((sent >> (55U - (i / 2U))) & 1U) != 0U);
+        bool on  = ((i % 2U) == 0U) ? !one : one;
+
+        /* A high has an even place. */
+        if (on != ((at % 2U) == 0U))
+        {
+            at++;
+            somfy[at] = 0U;
+        }
+        somfy[at] += unit;
+    }
+
+    if ((at % 2U) == 0U)
+    {
+        at++;
+        somfy[at] = 0U;
+    }
+    somfy[at] += gap;
+
+    return at + 1U;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Send the frame a remote has made.
+ */
+static void somfy_play(uint32_t len)
+{
+    for (uint32_t i = 0U; i < len; i += 2U)
+    {
+        air(somfy[i], somfy[i + 1U]);
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief What a Somfy remote sends for one press, byte by byte as it is published.
+ */
+static uint64_t somfy_sent(uint32_t button, uint32_t address, uint32_t number)
+{
+    uint8_t  byte[7];
+    uint8_t  sum  = 0U;
+    uint64_t sent = 0U;
+
+    byte[0] = 0xA7U;
+    byte[1] = (uint8_t)(button << 4U);
+    byte[2] = (uint8_t)(number >> 8U);
+    byte[3] = (uint8_t)number;
+    byte[4] = (uint8_t)(address >> 16U);
+    byte[5] = (uint8_t)(address >> 8U);
+    byte[6] = (uint8_t)address;
+
+    for (uint32_t i = 0U; i < 7U; i++)
+    {
+        sum = (uint8_t)(sum ^ byte[i] ^ (byte[i] >> 4U));
+    }
+    byte[1] = (uint8_t)(byte[1] | (sum & 0xFU));
+
+    for (uint32_t i = 0U; i < 7U; i++)
+    {
+        byte[i] = (uint8_t)(byte[i] ^ ((i == 0U) ? 0U : byte[i - 1U]));
+        sent    = (sent << 8U) | byte[i];
+    }
+
+    return sent;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief A press of a Somfy: a pulse that wakes the motor, a frame with 2 pulses before it, and
+ *        the rest with 7.
+ */
+static void somfy_press(uint64_t sent, uint32_t unit, uint32_t gap, uint32_t frames)
+{
+    air(9700U, 7680U);
+    for (uint32_t frame = 0U; frame < frames; frame++)
+    {
+        somfy_play(somfy_make(sent, (frame == 0U) ? 2U : 7U, unit, gap));
     }
 }
 
@@ -2404,6 +2511,496 @@ static void test_an_hcs301_from_the_air_to_the_check(void)
 
 #endif
 
+static void test_a_somfy_is_no_other_remote(void)
+{
+    for (int32_t bend = -220; bend <= 220; bend += 20)
+    {
+        setUp();
+        rx_ready();
+        stretch = bend;
+        somfy_press(somfy_sent(2U, 0x121300U, 0x020AU), 640U, 14100U, 6U);
+        TEST_ASSERT_EQUAL_UINT32(ASK_USE_SOMFY, presses);
+        TEST_ASSERT_TRUE((presses == 0U) || (codes_bits[0] == 56U));
+    }
+
+#if (ASK_USE_SOMFY == 0U)
+    ask_rx_data_t key = { 0 };
+
+    tx_ready();
+    key.protocol = ASK_PROTOCOL_SOMFY;
+    key.bits     = 56U;
+    key.unit_us  = 640U;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_tx_send_key(&tx, &key, 1U));
+#endif
+}
+
+#if (ASK_USE_SOMFY == 1U)
+
+/*****************************************************************************************************/
+/**
+ * @brief One press came, and it is this one.
+ */
+static void expect_somfy(uint32_t button, uint32_t address, uint32_t number)
+{
+    TEST_ASSERT_EQUAL_UINT32(1U, presses);
+    TEST_ASSERT_EQUAL_HEX32((button << 24U) | address, rx.data.code);
+    TEST_ASSERT_EQUAL_HEX32(number, rx.data.hop);
+    TEST_ASSERT_EQUAL_UINT8(56U, rx.data.bits);
+    TEST_ASSERT_EQUAL_INT(ASK_PROTOCOL_SOMFY, rx.data.protocol);
+    presses = 0U;
+}
+
+static void test_a_somfy_is_received(void)
+{
+    static const uint32_t units[] = { 604U, 640U, 660U };
+    static const uint32_t gaps[]  = { 14100U, 30415U };
+
+    for (uint32_t i = 0U; i < 6U; i++)
+    {
+        for (int32_t bend = -200; bend <= 200; bend += 100)
+        {
+            setUp();
+            rx_ready();
+            jitter  = 40U;
+            stretch = bend;
+            somfy_press(somfy_sent(4U, 0x121300U, 0x020EU), units[i / 2U], gaps[i % 2U], 3U);
+            expect_somfy(ASK_SOMFY_DOWN, 0x121300U, 0x020EU);
+            TEST_ASSERT_UINT32_WITHIN(8U, units[i / 2U], rx.data.unit_us);
+            TEST_ASSERT_TRUE(rx.data.held);
+            run(400U * MS);
+            TEST_ASSERT_FALSE(rx.data.held);
+        }
+    }
+
+    /* Every button, and every bit of the address and of the number in its own place. */
+    for (uint32_t i = 0U; i < 24U; i++)
+    {
+        uint32_t button = (i % 15U) + 1U;
+        uint32_t number = 1UL << (i % 16U);
+
+        setUp();
+        rx_ready();
+        somfy_press(somfy_sent(button, 1UL << i, number), 640U, 14100U, 2U);
+        expect_somfy(button, 1UL << i, number);
+
+        setUp();
+        rx_ready();
+        somfy_press(somfy_sent(button, 0xFFFFFFU ^ (1UL << i), 0xFFFFU ^ number), 640U, 14100U, 2U);
+        expect_somfy(button, 0xFFFFFFU ^ (1UL << i), 0xFFFFU ^ number);
+    }
+}
+
+/* The 56 bits of four presses of a real Telis, as they were on the air. */
+static const struct
+{
+    uint64_t sent;
+    uint32_t button;
+    uint32_t number;
+
+} telis[] =
+{
+    { 0xA78381899B8888ULL, 2U, 0x0208U },
+    { 0xA79391988A9999ULL, 3U, 0x0209U },
+    { 0xA7B3B1BAA8BBBBULL, 1U, 0x020BU },
+    { 0xA7B7B5BAA8BBBBULL, 1U, 0x020FU },
+};
+
+/*****************************************************************************************************/
+/**
+ * @brief One frame went out, after the pulse that wakes the motor, with these 56 bits.
+ */
+static void expect_somfy_wave(uint64_t sent)
+{
+    uint32_t len = somfy_make(sent, 2U, 640U, 30720U);
+
+    /* The last low goes on, and is not told of. */
+    TEST_ASSERT_EQUAL_UINT32(len + 2U, wave_len);
+    for (uint32_t at = 0U; at < (len - 1U); at++)
+    {
+        TEST_ASSERT_EQUAL_UINT32(somfy[at], wave[at + 3U]);
+    }
+}
+
+static void test_a_real_telis_both_ways(void)
+{
+    ask_rx_data_t key;
+
+    for (uint32_t i = 0U; i < 4U; i++)
+    {
+        setUp();
+        rx_ready();
+        somfy_press(telis[i].sent, 644U, 14100U, 3U);
+        expect_somfy(telis[i].button, 0x121300U, telis[i].number);
+
+        /* What was received goes out with the same bits. */
+        key         = rx.data;
+        key.unit_us = 640U;
+        tx_ready();
+        TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, ask_tx_send_key(&tx, &key, 1U));
+        expect_somfy_wave(telis[i].sent);
+    }
+}
+
+static void test_every_bit_of_a_somfy_goes_out(void)
+{
+    ask_somfy_t   remote;
+    ask_rx_data_t key;
+
+    for (uint32_t i = 0U; i < 24U; i++)
+    {
+        uint32_t button = (i % 10U) + 1U;
+
+        setUp();
+        tx_ready();
+        remote.address = 1UL << i;
+        remote.counter = (uint16_t)((1UL << (i % 16U)) - 1U);
+        TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE,
+                              ask_somfy_press(&remote, (ask_somfy_button_t)button, &key));
+        TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, ask_tx_send_key(&tx, &key, 1U));
+        expect_somfy_wave(somfy_sent(button, 1UL << i, 1UL << (i % 16U)));
+    }
+}
+
+static void test_one_frame_of_a_somfy_is_a_press(void)
+{
+    rx_ready();
+    somfy_press(somfy_sent(2U, 0x121300U, 7U), 640U, 14100U, 1U);
+    TEST_ASSERT_EQUAL_UINT32(0U, presses);
+
+    /* The first edge after it, whatever it is. */
+    air(100U, 2000U);
+    expect_somfy(ASK_SOMFY_UP, 0x121300U, 7U);
+    TEST_ASSERT_EQUAL_UINT16(640U, rx.data.unit_us);
+}
+
+static void test_the_same_number_of_a_somfy_is_one_press(void)
+{
+    /* A receiver that is silent between two presses: the last frame of one ends with the
+       first edge of the next, 5 s later. */
+    rx_ready();
+    somfy_press(somfy_sent(2U, 0x121300U, 7U), 640U, 14100U, 3U);
+    expect_somfy(ASK_SOMFY_UP, 0x121300U, 7U);
+    run(5U * SECOND);
+    TEST_ASSERT_FALSE(rx.data.held);
+    air(9700U, 7680U);
+    TEST_ASSERT_EQUAL_UINT32(0U, presses);
+    TEST_ASSERT_FALSE(rx.data.held);
+    somfy_press(somfy_sent(2U, 0x121300U, 8U), 640U, 14100U, 3U);
+    expect_somfy(ASK_SOMFY_UP, 0x121300U, 8U);
+
+    /* The next one right after it, with nothing between. */
+    somfy_press(somfy_sent(2U, 0x121300U, 9U), 640U, 14100U, 3U);
+    expect_somfy(ASK_SOMFY_UP, 0x121300U, 9U);
+
+    /* Another remote with the same number. */
+    somfy_press(somfy_sent(2U, 0x121301U, 9U), 640U, 14100U, 3U);
+    expect_somfy(ASK_SOMFY_UP, 0x121301U, 9U);
+}
+
+static void test_a_somfy_held_down_with_a_frame_lost(void)
+{
+    uint64_t sent = somfy_sent(8U, 0x121300U, 7U);
+
+    rx_ready();
+    use_events = true;
+    somfy_press(sent, 640U, 30415U, 3U);
+    run(145U * MS);
+    somfy_play(somfy_make(sent, 7U, 640U, 30415U));
+    somfy_play(somfy_make(sent, 7U, 640U, 30415U));
+    TEST_ASSERT_TRUE(rx.data.held);
+    TEST_ASSERT_EQUAL_UINT32(1U, events_len);
+    TEST_ASSERT_EQUAL_INT(ASK_EVENT_PRESS, events[0]);
+    run(400U * MS);
+    TEST_ASSERT_FALSE(rx.data.held);
+}
+
+/* A pulse of the frame below, and what it is made. 14 is the long one, 13 the low before
+   it, and 15 to 18 are 2 halves long. */
+static const struct
+{
+    uint32_t at;
+    uint32_t us;
+
+} somfy_spoilt[] =
+{
+    { 14U, 3300U },
+    { 14U, 6400U },
+    { 13U, 1600U },
+    { 13U, 3500U },
+    { 16U, 1750U },
+    { 40U, 300U },
+    { 15U, 640U },
+    { 0U, 0U },
+};
+
+static void test_a_somfy_frame_with_something_wrong(void)
+{
+    uint64_t sent = somfy_sent(4U, 0x5A0F33U, 0x1234U);
+    uint32_t len;
+
+    for (uint32_t i = 0U; somfy_spoilt[i].us != 0U; i++)
+    {
+        setUp();
+        rx_ready();
+        len                       = somfy_make(sent, 7U, 640U, 14100U);
+        somfy[somfy_spoilt[i].at] = somfy_spoilt[i].us;
+        somfy_play(len);
+        somfy_play(len);
+        air(100U, 2000U);
+        TEST_ASSERT_EQUAL_UINT32(0U, presses);
+    }
+
+    /* The checksum, in each of the 4 bits that are left of it. */
+    for (uint32_t bit = 0U; bit < 8U; bit++)
+    {
+        setUp();
+        rx_ready();
+        somfy_play(somfy_make(sent ^ (1ULL << bit), 7U, 640U, 14100U));
+        air(100U, 2000U);
+        TEST_ASSERT_EQUAL_UINT32(0U, presses);
+    }
+
+    /* As long as it should be, but with the middle of a bit in the wrong place. */
+    setUp();
+    rx_ready();
+    len        = somfy_make(sent, 7U, 640U, 14100U);
+    somfy[15U] = 640U;
+    somfy[19U] = 1280U;
+    somfy_play(len);
+    air(100U, 2000U);
+    TEST_ASSERT_EQUAL_UINT32(0U, presses);
+
+    /* One bit of 56 is not there. */
+    setUp();
+    rx_ready();
+    len = somfy_make(sent, 7U, 640U, 14100U);
+    for (uint32_t at = 15U; at < (len - 2U); at++)
+    {
+        somfy[at] = somfy[at + 2U];
+    }
+    somfy_play(len - 2U);
+    air(100U, 2000U);
+    TEST_ASSERT_EQUAL_UINT32(0U, presses);
+
+    /* One is too many. */
+    len             = somfy_make(sent, 7U, 640U, 14100U);
+    somfy[len - 1U] = 640U;
+    somfy[len]      = 640U;
+    somfy[len + 1U] = 14100U;
+    setUp();
+    rx_ready();
+    somfy_play(len + 2U);
+    air(100U, 2000U);
+    TEST_ASSERT_EQUAL_UINT32(0U, presses);
+
+    /* And with nothing wrong it is a press. */
+    setUp();
+    rx_ready();
+    somfy_play(somfy_make(sent, 7U, 640U, 14100U));
+    air(100U, 2000U);
+    expect_somfy(ASK_SOMFY_DOWN, 0x5A0F33U, 0x1234U);
+}
+
+static void test_a_somfy_in_the_noise_and_a_late_loop(void)
+{
+    rx_ready();
+    for (uint32_t i = 1U; i <= 20U; i++)
+    {
+        noise(300U * MS);
+        somfy_press(somfy_sent(2U, 0x121300U, i), 640U, 14100U, 3U);
+        noise(500U * MS);
+        expect_somfy(ASK_SOMFY_UP, 0x121300U, i);
+        TEST_ASSERT_FALSE(rx.data.held);
+    }
+
+    setUp();
+    rx_ready();
+    loop_us = 100U * 1000U;
+    somfy_press(somfy_sent(2U, 0x121300U, 7U), 640U, 14100U, 3U);
+    run(200U * MS);
+    expect_somfy(ASK_SOMFY_UP, 0x121300U, 7U);
+}
+
+static void test_a_somfy_written_over_before_it_was_read(void)
+{
+    uint64_t sent = somfy_sent(2U, 0x121300U, 7U);
+    uint32_t len;
+    uint32_t bits;
+
+    rx_ready();
+    len = somfy_make(sent, 7U, 640U, 14100U);
+    somfy_play(len);
+
+    /* The loop is away while the ring goes round, and the start of another frame lands on
+       the start of this one: 0xE5 in place of 0xA7, which has as many pulses, and a sum
+       that is right. */
+    loop_next = now + SECOND;
+    bits      = len - 15U;
+    for (uint32_t i = 0U; i < ((ASK_RING - bits - 3U) / 2U); i++)
+    {
+        air(100U, 100U);
+    }
+    air(100U, 2560U);
+    (void)somfy_make(sent ^ (0x42ULL << 48U), 7U, 640U, 14100U);
+    for (uint32_t i = 14U; i < 28U; i += 2U)
+    {
+        air(somfy[i], somfy[i + 1U]);
+    }
+    loop_next = now;
+    run(1U);
+    TEST_ASSERT_EQUAL_UINT32(0U, presses);
+}
+
+static ask_err_t somfy_check(ask_somfy_t *remote, uint32_t address, uint32_t number)
+{
+    ask_rx_data_t key = { 0 };
+
+    key.protocol = ASK_PROTOCOL_SOMFY;
+    key.bits     = 56U;
+    key.code     = (2UL << 24U) | address;
+    key.hop      = number;
+
+    return ask_somfy_check(remote, &key);
+}
+
+static void test_a_somfy_is_learnt_and_counts_its_presses(void)
+{
+    ask_somfy_t   remote = { 0U, 0U, 0x1234U };
+    ask_rx_data_t key    = { 0 };
+
+    rx_ready();
+    somfy_press(somfy_sent(4U, 0xFEDCBAU, 0xFFF0U), 640U, 14100U, 3U);
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, ask_somfy_learn(&remote, &rx.data));
+    TEST_ASSERT_EQUAL_HEX32(0xFEDCBAU, remote.address);
+    TEST_ASSERT_EQUAL_HEX16(0xFFF0U, remote.counter);
+
+    /* What was in it before it was learnt is gone. */
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_AHEAD, somfy_check(&remote, 0xFEDCBAU, 0x1234U));
+
+    /* A remote of another kind leaves it alone. */
+    key          = rx.data;
+    key.protocol = ASK_PROTOCOL_HCS301;
+    key.hop      = 5U;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_somfy_learn(&remote, &key));
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_REMOTE, ask_somfy_check(&remote, &key));
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_REMOTE, somfy_check(&remote, 0xFEDCBBU, 0xFFF1U));
+    TEST_ASSERT_EQUAL_HEX16(0xFFF0U, remote.counter);
+
+    /* The press it was learnt from is no new one. 100 that nobody heard are forgiven, also
+       where the number starts over. */
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_OLD, somfy_check(&remote, 0xFEDCBAU, 0xFFF0U));
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, somfy_check(&remote, 0xFEDCBAU, 0x0054U));
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_OLD, somfy_check(&remote, 0xFEDCBAU, 0xFFFFU));
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, somfy_check(&remote, 0xFEDCBAU, 0x0055U));
+
+    /* 101 are not, and the one after it is taken. */
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_AHEAD, somfy_check(&remote, 0xFEDCBAU, 0x00BAU));
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_AHEAD, somfy_check(&remote, 0xFEDCBAU, 0x00BAU));
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, somfy_check(&remote, 0xFEDCBAU, 0x00BBU));
+}
+
+static void test_the_board_is_a_somfy_remote(void)
+{
+    ask_somfy_t   remote = { 0x123ABCU, 41U, 41U };
+    ask_somfy_t   motor  = { 0x123ABCU, 41U, 41U };
+    ask_rx_data_t key;
+    uint64_t      sent = somfy_sent(4U, 0x123ABCU, 42U);
+    uint32_t      at   = 1U;
+
+    rx_ready();
+    tx_ready();
+    linked   = true;
+    irq_late = 1200U;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, ask_somfy_press(&remote, ASK_SOMFY_DOWN, &key));
+    TEST_ASSERT_EQUAL_UINT16(42U, remote.counter);
+    TEST_ASSERT_EQUAL_UINT16(42U, remote.next);
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, ask_tx_send_key_nb(&tx, &key, 3U));
+    while (ask_tx_process(&tx) == ASK_ERR_BUSY)
+    {
+        run(10U * MS);
+    }
+
+    /* The pulse that wakes the motor, then the three frames, pulse by pulse. */
+    TEST_ASSERT_EQUAL_UINT32(9600U, wave[1]);
+    TEST_ASSERT_EQUAL_UINT32(7680U, wave[2]);
+    at = 3U;
+    for (uint32_t frame = 0U; frame < 3U; frame++)
+    {
+        uint32_t len = somfy_make(sent, (frame == 0U) ? 2U : 7U, 640U, 30720U);
+
+        for (uint32_t i = 0U; i < len; i++)
+        {
+            /* The last low goes on, and is not told of before the next high. */
+            if ((frame < 2U) || (i < (len - 1U)))
+            {
+                TEST_ASSERT_EQUAL_UINT32(somfy[i], wave[at + i]);
+            }
+        }
+        at += len;
+    }
+    TEST_ASSERT_EQUAL_UINT32(at, wave_len + 1U);
+    TEST_ASSERT_FALSE(tx_line);
+
+    /* What a motor does with it: a new press, and the same one again is an old one. */
+    TEST_ASSERT_EQUAL_UINT32(1U, presses);
+    TEST_ASSERT_EQUAL_HEX32(0x04123ABCU, rx.data.code);
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, ask_somfy_check(&motor, &rx.data));
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_OLD, ask_somfy_check(&motor, &rx.data));
+
+    /* The number starts over. */
+    remote.counter = 0xFFFFU;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, ask_somfy_press(&remote, ASK_SOMFY_PROG, &key));
+    TEST_ASSERT_EQUAL_UINT16(0U, remote.counter);
+    TEST_ASSERT_EQUAL_HEX32(0U, key.hop);
+    TEST_ASSERT_EQUAL_HEX32(0x08123ABCU, key.code);
+}
+
+static void test_a_somfy_key_after_another_kind(void)
+{
+    ask_somfy_t   remote = { 0x123ABCU, 41U, 41U };
+    ask_rx_data_t key;
+
+    /* The transmitter goes from one kind to the other and back. */
+    tx_ready();
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, ask_somfy_press(&remote, ASK_SOMFY_UP, &key));
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, ask_tx_send_key(&tx, &key, 2U));
+    wave_len = 0U;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, ask_tx_send(&tx, 0x123456U, 24U, 350U, 2U));
+    TEST_ASSERT_EQUAL_UINT32(2U * (1U + (2U * 25U)), wave_len);
+}
+
+static void test_a_somfy_that_cannot_go_out(void)
+{
+    ask_somfy_t   remote = { 0x123ABCU, 41U, 41U };
+    ask_rx_data_t key;
+
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_somfy_press(&remote, (ask_somfy_button_t)0, &key));
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_somfy_press(&remote, (ask_somfy_button_t)11, &key));
+    remote.address = 0U;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_somfy_press(&remote, ASK_SOMFY_UP, &key));
+    remote.address = 0x1000000U;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_somfy_press(&remote, ASK_SOMFY_UP, &key));
+    TEST_ASSERT_EQUAL_UINT16(41U, remote.counter);
+
+    remote.address = 0xFFFFFFU;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_NONE, ask_somfy_press(&remote, ASK_SOMFY_FLAG, &key));
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_tx_send_key(&tx, &key, 1U));
+    tx_ready();
+    key.bits = 24U;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_tx_send_key(&tx, &key, 1U));
+    key.bits    = 56U;
+    key.unit_us = 0U;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_tx_send_key(&tx, &key, 1U));
+    TEST_ASSERT_EQUAL_UINT32(0U, wave_len);
+
+    /* 56 bits are for a Somfy only. */
+    key.unit_us  = 640U;
+    key.protocol = ASK_PROTOCOL_EV1527;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_tx_send_key(&tx, &key, 1U));
+}
+
+#endif
+
 static void test_null_pointers_stop_at_the_assert(void)
 {
     volatile int call;
@@ -2438,6 +3035,14 @@ static void test_null_pointers_stop_at_the_assert(void)
                 case 16: (void)ask_hcs301_learn(&null_remote, NULL, 1U); break;
                 case 17: (void)ask_hcs301_check(NULL, &rx.data); break;
                 case 18: (void)ask_hcs301_check(&null_remote, NULL); break;
+#endif
+#if (ASK_USE_SOMFY == 1U)
+                case 19: (void)ask_somfy_learn(NULL, &rx.data); break;
+                case 20: (void)ask_somfy_learn(&null_somfy, NULL); break;
+                case 21: (void)ask_somfy_check(NULL, &rx.data); break;
+                case 22: (void)ask_somfy_check(&null_somfy, NULL); break;
+                case 23: (void)ask_somfy_press(NULL, ASK_SOMFY_UP, &rx.data); break;
+                case 24: (void)ask_somfy_press(&null_somfy, ASK_SOMFY_UP, NULL); break;
 #endif
                 default: ask_tx_irq(NULL); break;
             }
@@ -2533,6 +3138,22 @@ int main(void)
     RUN_TEST(test_an_hcs301_counts_its_presses);
     RUN_TEST(test_an_hcs301_that_is_another);
     RUN_TEST(test_an_hcs301_from_the_air_to_the_check);
+#endif
+    RUN_TEST(test_a_somfy_is_no_other_remote);
+#if (ASK_USE_SOMFY == 1U)
+    RUN_TEST(test_a_somfy_is_received);
+    RUN_TEST(test_a_real_telis_both_ways);
+    RUN_TEST(test_every_bit_of_a_somfy_goes_out);
+    RUN_TEST(test_one_frame_of_a_somfy_is_a_press);
+    RUN_TEST(test_the_same_number_of_a_somfy_is_one_press);
+    RUN_TEST(test_a_somfy_held_down_with_a_frame_lost);
+    RUN_TEST(test_a_somfy_frame_with_something_wrong);
+    RUN_TEST(test_a_somfy_in_the_noise_and_a_late_loop);
+    RUN_TEST(test_a_somfy_written_over_before_it_was_read);
+    RUN_TEST(test_a_somfy_is_learnt_and_counts_its_presses);
+    RUN_TEST(test_the_board_is_a_somfy_remote);
+    RUN_TEST(test_a_somfy_key_after_another_kind);
+    RUN_TEST(test_a_somfy_that_cannot_go_out);
 #endif
 
     RUN_TEST(test_null_pointers_stop_at_the_assert);

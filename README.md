@@ -4,7 +4,7 @@
 [![Stars](https://img.shields.io/github/stars/nimaltd/ask?style=social)](https://github.com/nimaltd/ask)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE.md)
 
-Receive and send the codes of 315 and 433 MHz remotes, written in C for the STM32 HAL: EV1527, PT2262, HT12E, HT6P20, CAME, Nice FLO and those like them, the rolling codes of HCS301, and any other remote as raw pulses.
+Receive and send the codes of 315 and 433 MHz remotes, written in C for the STM32 HAL: EV1527, PT2262, HT12E, HT6P20, CAME, Nice FLO and those like them, the rolling codes of HCS301, the blinds and awnings of Somfy RTS, and any other remote as raw pulses.
 
 A timer and its DMA take every pulse of the receiver in hardware, so the noise these receivers give all day costs the CPU no interrupt. It works on any STM32 family with a DMA, bare metal or with an RTOS.
 
@@ -18,12 +18,13 @@ A timer and its DMA take every pulse of the receiver in hardware, so the noise t
 - Learn and copy: `ask_tx_send_key()` sends what was received, of whatever kind it is
 - `ask_rx_raw()` and `ask_tx_send_raw()` record and play a remote of a kind the library does not know, pulse by pulse, in memory of yours
 - HCS301 remotes: the serial number and the keys as they are, and with the key of their manufacturer whether a press is new or a recording. Off until you turn it on
+- Somfy RTS both ways: know the buttons of its remotes, or be a remote of your own that its motors learn. Off until you turn it on
 - Codes of 8 to 32 bits at any speed, a short pulse of 50 us to 1 ms, found by itself
-- A code counts only when it comes twice in a row, as every remote sends it, so noise is not taken for a key
+- A code counts only when it comes twice in a row, as every remote sends it, so noise is not taken for a key. A Somfy frame has a checksum and counts at once
 - Receivers that stretch or shrink the pulses, as the cheap ones do, are read all the same
 - Each half stands alone: only receiving, only sending, or both, each on a timer of its own
-- Four settings, in `ask_config.h`: two kinds of remotes to turn on or off, when a press is a long one, and how fast it repeats. An update keeps them
-- Small: 2.5 KB of flash for both halves, 316 bytes of RAM for a receiver and 40 for a transmitter. HCS301 takes 0.8 KB of flash and 264 bytes of RAM more
+- Five settings, in `ask_config.h`: three kinds of remotes to turn on or off, when a press is a long one, and how fast it repeats. An update keeps them
+- Small: 2.5 KB of flash for both halves, 316 bytes of RAM for a receiver and 40 for a transmitter. HCS301 takes 0.8 KB of flash and 264 bytes of RAM more, Somfy 1.1 KB and the same 264 bytes
 - Unit tested on every commit, against remotes, noise and timers of the tests' own
 
 ---
@@ -106,7 +107,7 @@ The target is INTERFACE, the same kind `libnima` writes: the sources compile as 
 | Both | VCC, GND | Their supply, and the ground shared with the MCU |
 | Both | ANT | A straight wire: 17.3 cm for 433.92 MHz, 23.8 cm for 315 MHz |
 
-The remote, the receiver and the transmitter have to be for the same frequency.
+The remote, the receiver and the transmitter have to be for the same frequency. Somfy RTS is on [433.42 MHz](#somfy-rts), not on 433.92.
 
 ### For receiving
 
@@ -142,6 +143,7 @@ ask's settings are in `ask_config.h`, between its `USER CODE` lines. As they com
 ```c
 #define ASK_USE_HT12E           1U
 #define ASK_USE_HCS301          0U
+#define ASK_USE_SOMFY           0U
 #define ASK_LONG_MS             1000U
 #define ASK_REPEAT_MS           200U
 ```
@@ -150,6 +152,7 @@ ask's settings are in `ask_config.h`, between its `USER CODE` lines. As they com
 |---|---|---|
 | `ASK_USE_HT12E` | Receive and send HT12E, HT6P20, CAME and Nice FLO too | 1, or 0 to save 0.35 KB of flash |
 | `ASK_USE_HCS301` | Receive the [rolling codes of HCS301 remotes](#rolling-codes-of-an-hcs301) too. It takes 0.8 KB of flash, and 264 bytes of RAM for each receiver | 0, or 1 |
+| `ASK_USE_SOMFY` | Receive and send as a [Somfy RTS remote](#somfy-rts) too. It takes 1.1 KB of flash, and 264 bytes of RAM for each receiver, once when `ASK_USE_HCS301` is 1 as well | 0, or 1 |
 | `ASK_LONG_MS` | How long a key is down before `ask_rx_event()` tells of `ASK_EVENT_LONG` | ms, 0 for never |
 | `ASK_REPEAT_MS` | The time from there to the first `ASK_EVENT_REPEAT`, and from each to the next | ms, 0 for none |
 
@@ -187,7 +190,7 @@ int main(void)
 }
 ```
 
-`ask_rx_read()` never waits. The DMA keeps the pulses meanwhile, but not for ever: **call it at least every 50 ms** for a remote with a short pulse of 350 us, which is what most have, and for an HCS301. Every 20 ms is enough for the fast ones too. A loop that comes later misses presses.
+`ask_rx_read()` never waits. The DMA keeps the pulses meanwhile, but not for ever: **call it at least every 50 ms** for a remote with a short pulse of 350 us, which is what most have, for an HCS301 and for a Somfy. Every 20 ms is enough for the fast ones too. A loop that comes later misses presses.
 
 `rx.data.code` stays until the next press. `rx.data.held` is true while the key is down, and goes back to false 200 ms after the last of it was received, at the next `ask_rx_read()`. So a light that is on while the key is down is one line:
 
@@ -244,6 +247,7 @@ A key pressed within those 200 ms of another is told as the next press, and the 
 | CAME | `ASK_PROTOCOL_HT12E` | 12, 18, 24 or 25 | The remote and its key |
 | Nice FLO | `ASK_PROTOCOL_HT12E` | 12 or 24 | The remote and its key |
 | HCS301 | `ASK_PROTOCOL_HCS301` | 66 | [Below](#rolling-codes-of-an-hcs301) |
+| Somfy RTS | `ASK_PROTOCOL_SOMFY` | 56 | [Below](#somfy-rts) |
 
 The four in the middle send their bits the same way, and differ only in speed and length, so they are one protocol here. A code of theirs with every bit the same is not read as one: it would be a square wave of any kind.
 
@@ -371,11 +375,76 @@ An `ask_hcs301_t` is 16 bytes, and where they are kept is up to you, in flash or
 
 KeeLoq is from the 1980s, and has been broken by people with the time and the tools for it. It keeps out a neighbour with a recorder, not a thief who knows it.
 
+### Somfy RTS
+
+Blinds, awnings and shutters with Somfy's RTS radio. Set `ASK_USE_SOMFY` to 1 in `ask_config.h`, and the board knows the buttons of their remotes, and can be such a remote itself.
+
+**They are on 433.42 MHz.** A cheap receiver for 433.92 MHz often hears them from near by, a good one is too narrow for that. A transmitter has to be for 433.42 MHz: one for 433.92 reaches a motor from close to it, if at all.
+
+| | What it is |
+|---|---|
+| `rx.data.code` | `code & 0xFFFFFF` is the address of the remote, and `code >> 24` the button, an `ask_somfy_button_t`: `ASK_SOMFY_MY`, `ASK_SOMFY_UP`, `ASK_SOMFY_DOWN`, `ASK_SOMFY_PROG` and those of two buttons together |
+| `rx.data.hop` | The number of the press, 0 to 65535. It goes up by one each time |
+
+#### Being a remote
+
+The board gets an address of its own, any number from 1 to 0xFFFFFF, and counts its presses. A motor takes only a number above the last one it heard, so the count has to outlive a power cut: **save it before you send.**
+
+```c
+static ask_somfy_t blind = { .address = 0x2A51C7 };     /* one for each blind, kept in flash */
+
+void blind_press(ask_somfy_button_t button)
+{
+    ask_rx_data_t key;
+
+    if (ask_somfy_press(&blind, button, &key) == ASK_ERR_NONE)
+    {
+        save(&blind);                                   /* its counter has moved */
+        ask_tx_send_key(&tx, &key, 4);                  /* 0.6 s, as a short press */
+    }
+}
+```
+
+The motor has to learn the board once, as it learns a second remote:
+
+1. Hold **Prog** on the back of the remote it has now, about 3 seconds, until the blind moves a little up and down
+2. Call `blind_press(ASK_SOMFY_PROG)` right after that. The blind moves a little again, and knows the board. Its remote goes on working
+
+The same two steps again make it forget the board. A button held down is the same frame more often: 14 of them are 2 seconds. `ask_tx_send_key_nb()` sends without waiting, as with any key.
+
+Do not use the address of a real remote. The two would count apart, and the motor stops listening to the one that is behind. And a press that is received and sent on with `ask_tx_send_key()` has its old number, so only a motor that did not hear the remote itself takes it.
+
+#### Knowing a remote
+
+```c
+static ask_somfy_t remote;                              /* one for each remote you know */
+
+if (ask_rx_read(&rx) && (rx.data.protocol == ASK_PROTOCOL_SOMFY))
+{
+    if (learning)
+    {
+        (void)ask_somfy_learn(&remote, &rx.data);
+        save(&remote);
+    }
+    else if (ask_somfy_check(&remote, &rx.data) == ASK_ERR_NONE)
+    {
+        save(&remote);                                  /* its counter has moved */
+        do_what_button_says(rx.data.code >> 24);
+    }
+}
+```
+
+`ask_somfy_check()` returns the same errors as `ask_hcs301_check()` above, and forgives 100 presses that nobody heard, not 16. The key counts as let go 350 ms after its last frame, and not 200, as one frame takes 140 ms. That is so for an HCS301 too.
+
+**Nothing in it is encrypted.** One who hears a press can make the next one. It is a blind, not a lock.
+
+The newer remotes of Somfy's **io-homecontrol**, with "io" on them, are another radio altogether, and no module for ask can talk to them.
+
 ### What it does not do
 
-- **The keys of cars**, and rolling codes other than an HCS301
-- **Security.** All codes but those of an HCS301 are fixed, and anyone with a receiver can copy one, as above. Do not let one alone open a door
-- **Data between two boards.** It is for short codes, sent again and again, with no checksum
+- **The keys of cars**, and rolling codes other than those of an HCS301 and a Somfy RTS
+- **Security.** All codes but those of an HCS301 can be made by anyone with a receiver, as above. Do not let one alone open a door
+- **Data between two boards.** It is for short codes, sent again and again
 
 Your country has rules on how strong and how often you may send at 315 and 433 MHz.
 
@@ -410,21 +479,24 @@ Use a handle from one thread only, and not from an interrupt, apart from `ask_tx
 | `uint16_t ask_rx_raw(ask_rx_t *handle, uint16_t *pulses, uint16_t size)` | Record a remote of another kind: 0 until the same frame came twice, then its pulses |
 | `ask_err_t ask_tx_init(ask_tx_t *handle, TIM_HandleTypeDef *htim, uint16_t mhz, uint32_t channel)` | Set up a transmitter on a PWM channel, and hold it silent |
 | `ask_err_t ask_tx_send(ask_tx_t *handle, uint32_t code, uint8_t bits, uint16_t unit_us, uint8_t times)` | Send a code as an EV1527, and return once it is out |
-| `ask_err_t ask_tx_send_key(ask_tx_t *handle, const ask_rx_data_t *key, uint8_t times)` | The same for a key as it was received, of any kind but an HCS301 |
+| `ask_err_t ask_tx_send_key(ask_tx_t *handle, const ask_rx_data_t *key, uint8_t times)` | The same for a key as it was received, of any kind but an HCS301, or one from `ask_somfy_press()` |
 | `ask_err_t ask_tx_send_raw(ask_tx_t *handle, const uint16_t *pulses, uint16_t len, uint8_t times)` | The same for pulses. A high and the low after it are 100 us or more and 65.5 ms at most, and none is 0 |
 | `ask_tx_send_nb()`, `ask_tx_send_key_nb()`, `ask_tx_send_raw_nb()`, the same arguments | Start sending, and return at once. The pulses have to stay where they are until it is out |
 | `ask_err_t ask_tx_process(ask_tx_t *handle)` | `ASK_ERR_BUSY` until the code is out, then how it ended |
 | `void ask_tx_irq(ask_tx_t *handle)` | Call it from `HAL_TIM_PeriodElapsedCallback()` for the transmitter's timer |
 | `ask_err_t ask_hcs301_learn(ask_hcs301_t *remote, const ask_rx_data_t *key, uint64_t maker_key)` | Get to know an HCS301 remote from one press |
 | `ask_err_t ask_hcs301_check(ask_hcs301_t *remote, const ask_rx_data_t *key)` | Whether a press is this remote's, and a new one |
+| `ask_err_t ask_somfy_press(ask_somfy_t *remote, ask_somfy_button_t button, ask_rx_data_t *key)` | Count a press of the remote the board is, and make the key to send. An address of 0 or of more than 24 bits is refused |
+| `ask_err_t ask_somfy_learn(ask_somfy_t *remote, const ask_rx_data_t *key)` | Get to know a Somfy RTS remote from one press |
+| `ask_err_t ask_somfy_check(ask_somfy_t *remote, const ask_rx_data_t *key)` | Whether a press is this remote's, and a new one |
 
 | In an `ask_rx_t` | What it is |
 |---|---|
 | `data.code` | The last key, its last bit in bit 0 |
-| `data.protocol` | Its kind, `ASK_PROTOCOL_EV1527`, `ASK_PROTOCOL_HT12E` or `ASK_PROTOCOL_HCS301` |
+| `data.protocol` | Its kind, `ASK_PROTOCOL_EV1527`, `ASK_PROTOCOL_HT12E`, `ASK_PROTOCOL_HCS301` or `ASK_PROTOCOL_SOMFY` |
 | `data.bits` | How many bits it has, and 0 before the first key |
-| `data.unit_us` | Its short pulse in us, a quarter of a bit with an EV1527 and a third with the others |
-| `data.hop` | With `ASK_USE_HCS301` only: the half of its code that changes |
+| `data.unit_us` | Its short pulse in us, a quarter of a bit with an EV1527, half of one with a Somfy, and a third with the others |
+| `data.hop` | With `ASK_USE_HCS301` or `ASK_USE_SOMFY` only: what changes with every press, the encrypted half of an HCS301, and the number of a Somfy's press |
 | `data.held` | The key is still down |
 | `data.held_ms` | How long it was down, so far |
 
@@ -440,7 +512,7 @@ Use a handle from one thread only, and not from an interrupt, apart from `ask_tx
 | `ASK_ERR_BUSY` | A code is still going out |
 | `ASK_ERR_HAL` | The HAL refused to start the timer, as when your code started the channel as well |
 | `ASK_ERR_TIMEOUT` | The transmitter's interrupt does not come. The line is low again |
-| `ASK_ERR_REMOTE`, `ASK_ERR_OLD`, `ASK_ERR_AHEAD` | From the two calls for an HCS301, [above](#rolling-codes-of-an-hcs301) |
+| `ASK_ERR_REMOTE`, `ASK_ERR_OLD`, `ASK_ERR_AHEAD` | From the calls for an [HCS301](#rolling-codes-of-an-hcs301) and a [Somfy](#somfy-rts) |
 
 A `NULL` pointer is a bug in the calling code, so it is not returned as an error: `assert_param()` stops at it, the way the HAL does. That needs **Enable Full Assert** in CubeMX (Project Manager, Code Generator), which defines `USE_FULL_ASSERT`. Turn it on while developing, and a `NULL` lands in `assert_failed()` with the file and line. Without it, nothing checks.
 
@@ -451,14 +523,15 @@ A `NULL` pointer is a bug in the calling code, so it is not returned as an error
 | EV1527 | 4, high first | 3 high, 1 low | 1 high, 3 low | A pulse of 1 and a gap of 31 |
 | HT12E | 3, low first | 2 low, 1 high | 1 low, 2 high | A gap of 36, then a pulse of 1. The gap of an HT6P20 is 23, and of a CAME 47 or 76 |
 | HCS301 | 3, high first | 1 high, 2 low | 2 high, 1 low | 12 pulses, a low of 10, 66 bits with the lowest first, and a gap of 39 |
+| Somfy RTS | 2, a change in the middle | 1 low, 1 high | 1 high, 1 low | 7 pulses of 4 with 4 between them, 2 in the first frame, a pulse of 4.6 ms, a low of 1, 56 bits, and a gap of 48. Before the first frame a pulse of 15 and a low of 12 |
 
-A receiver that stretches the pulses moves the fall of each one, and the time from rise to rise stays, so that is what a bit is measured by. Every bit of a frame has to be as long as its last one, to a quarter, its high 0.1 to 0.4 of it or 0.6 to 0.9, or for the bits of 3 units 0.1 to 0.45 or 0.55 to 0.9, and the frame has to have a gap at both ends, 6 bits long or more. Then the same frame has to come again.
+A receiver that stretches the pulses moves the fall of each one, and the time from rise to rise stays, so that is what a bit is measured by. Every bit of a frame has to be as long as its last one, to a quarter, its high 0.1 to 0.4 of it or 0.6 to 0.9, or for the bits of 3 units 0.1 to 0.45 or 0.55 to 0.9, and the frame has to have a gap at both ends, 6 bits long or more. Then the same frame has to come again. In a Somfy frame half a bit is 310 to 930 us and two of them up to 1700, a change in the middle of every bit, all 56 of them there and the checksum right.
 
 ---
 
 ## 🧪 Running the tests
 
-The tests run on your PC, not on hardware. They have remotes of every kind, a receiver that gives noise and bends the pulses, and timers and a DMA of their own that count in us. They read every length and speed of a code, an hour of noise with no press in it, presses out of the noise, loops that come too late, and frames with a bad pulse, a lost start or too many bits. Every pulse that is sent is checked to the us, also with the interrupt late by most of a bit, or never there. KeeLoq is checked against published examples. The suite is built for the two kinds of DMA, and with each setting turned on and off. You need cmake and any C compiler, nothing else: [Unity](https://github.com/ThrowTheSwitch/Unity) is vendored into `test/unity/`, so there is nothing to install.
+The tests run on your PC, not on hardware. They have remotes of every kind, a receiver that gives noise and bends the pulses, and timers and a DMA of their own that count in us. They read every length and speed of a code, an hour of noise with no press in it, presses out of the noise, loops that come too late, and frames with a bad pulse, a lost start or too many bits. Every pulse that is sent is checked to the us, also with the interrupt late by most of a bit, or never there. KeeLoq is checked against published examples, and Somfy RTS against frames recorded from a real remote, a Telis. The suite is built for the two kinds of DMA, and with each setting turned on and off. You need cmake and any C compiler, nothing else: [Unity](https://github.com/ThrowTheSwitch/Unity) is vendored into `test/unity/`, so there is nothing to install.
 
 One command does everything:
 
@@ -515,13 +588,15 @@ The [changelog](CHANGELOG.md) lists what is fixed.
 
 **One press gives two.** The remote faded for more than 200 ms and came back.
 
-**A remote is not recognised, and the wiring is right.** For an HCS301, `ASK_USE_HCS301` has to be 1. For any other, try [`ask_rx_raw()`](#a-remote-of-another-kind): if it returns pulses, the remote is of a kind the library has no name for, and can still be played.
+**A remote is not recognised, and the wiring is right.** For an HCS301, `ASK_USE_HCS301` has to be 1, and for a Somfy RTS `ASK_USE_SOMFY`. For any other, try [`ask_rx_raw()`](#a-remote-of-another-kind): if it returns pulses, the remote is of a kind the library has no name for, and can still be played.
 
 **`ASK_ERR_REMOTE` from `ask_hcs301_learn()`.** The manufacturer key is not the one of this remote, or its two halves are the wrong way round.
 
 **`ASK_ERR_TIMEOUT` from sending.** The timer's interrupt is off in NVIC, or `ask_tx_irq()` is not called from `HAL_TIM_PeriodElapsedCallback()`.
 
 **It sends, and the socket or gate does not answer.** Receive the original remote first and use its `unit_us`: some want 150 us, or 500. Then send it more often, 10 times or more.
+
+**A Somfy motor learnt the board, and stopped listening to it.** The counter went back, by a power cut before it was saved or a new program with a new `ask_somfy_t`. Set it some presses above the last one, or let the motor learn the board again.
 
 ---
 

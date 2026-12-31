@@ -38,6 +38,10 @@
    out. With 1 a receiver takes 256 bytes of RAM more. */
 #define ASK_USE_HCS301          0U
 
+/* 1 to receive and send as a Somfy RTS remote as well, or 0 to leave its code out. With
+   1 a receiver takes 256 bytes of RAM more, once when ASK_USE_HCS301 is 1 too. */
+#define ASK_USE_SOMFY           0U
+
 /* How long a key has to be down before ask_rx_event() tells of ASK_EVENT_LONG,
    in ms. 0 for never. */
 #define ASK_LONG_MS             1000U

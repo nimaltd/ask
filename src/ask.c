@@ -49,6 +49,33 @@
 #define ASK_HCS301_BIT_UNITS    3U
 #define ASK_HCS301_BITS         66U
 
+/* A frame of a Somfy RTS: 7 pulses of 4 with 4 between them, 2 in the first frame of a
+   press, one of 4600 us, a low of 1, then 56 bits, each 2 long, low first for a 1 and high
+   first for a 0. A gap of 22 to 48 follows. Before the first frame a pulse of 15 and a low
+   of 12 wake the motor. The times are those of a Telis. */
+#define ASK_SOMFY_BITS          56U
+#define ASK_SOMFY_UNIT_US       640U
+#define ASK_SOMFY_SYNC_UNITS    4U
+#define ASK_SOMFY_START_US      4600U
+#define ASK_SOMFY_GAP_UNITS     48U
+#define ASK_SOMFY_WAKE_HIGH     15U
+#define ASK_SOMFY_WAKE_LOW      12U
+
+/* What the receiver takes for 1 unit and for 2 of them, for the low before the long
+   pulse, and for that pulse, in us. */
+#define ASK_SOMFY_ONE_MIN       310U
+#define ASK_SOMFY_TWO_MIN       930U
+#define ASK_SOMFY_SYNC_MIN      1700U
+#define ASK_SOMFY_START_MIN     3400U
+#define ASK_SOMFY_START_MAX     6300U
+
+/* The steps of a frame going out: the 7 pulses, the long one, then one for every half of
+   a bit. The one that wakes the motor stands apart, after the end. */
+#define ASK_SOMFY_STEP_START    7U
+#define ASK_SOMFY_STEP_BITS     8U
+#define ASK_SOMFY_STEP_END      (ASK_SOMFY_STEP_BITS + (2U * ASK_SOMFY_BITS))
+#define ASK_SOMFY_STEP_WAKE     (ASK_SOMFY_STEP_END + 1U)
+
 /* The receiver takes a low as a gap from this many bits on. The longest low between
    two bits is 3 units of 4, or 7 when the pulse between was lost. The header of an
    HCS301 is as long as 5 of the pulses before it, which are no code. */
@@ -60,9 +87,12 @@
 #define ASK_GAP_RATIO           8U
 
 /* The pulses of the longest frame: two a bit, its two gaps and the pulse between
-   the bits and one of them. For an HCS301, two a bit and the header with its pulse. */
+   the bits and one of them. For an HCS301, two a bit and the header with its pulse. For
+   a Somfy, two a bit, the gap, the long pulse and the low before it. */
 #if (ASK_USE_HCS301 == 1U)
 #define ASK_FRAME_MAX           ((2U * ASK_HCS301_BITS) + 2U)
+#elif (ASK_USE_SOMFY == 1U)
+#define ASK_FRAME_MAX           ((2U * ASK_SOMFY_BITS) + 3U)
 #else
 #define ASK_FRAME_MAX           ((2U * ASK_BITS_MAX) + 3U)
 #endif
@@ -71,8 +101,9 @@
    350 us, so two may be lost to noise while it is down. */
 #define ASK_RELEASE_MS          200U
 
-/* The same for an HCS301, whose frame is 108 ms with a unit of 400 us. */
-#define ASK_HCS301_RELEASE_MS   350U
+/* The same for an HCS301, whose frame is 108 ms with a unit of 400 us, and for a Somfy,
+   whose frame is up to 145 ms. */
+#define ASK_LONG_RELEASE_MS     350U
 
 /* The rounds of KeeLoq, the cipher of an HCS301, and its table of 32 bits. */
 #define ASK_KEELOQ_ROUNDS       528U
@@ -83,9 +114,18 @@
 #define ASK_HCS301_KEYS_POS     28U
 
 /* The presses out of reach of the receiver that are forgiven, the number Microchip
-   gives. From half of all numbers on, it is a number from before. */
+   gives, and for a Somfy about what its motors do. From half of all numbers on, it is a
+   number from before. */
 #define ASK_HCS301_WINDOW       16U
-#define ASK_HCS301_OLD          0x8000U
+#define ASK_SOMFY_WINDOW        100U
+#define ASK_COUNTER_OLD         0x8000U
+
+/* The code of a Somfy is its address in 24 bits, and its button above them. */
+#define ASK_SOMFY_ADDRESS       0x00FFFFFFUL
+#define ASK_SOMFY_BUTTON_POS    24U
+
+/* The first byte of a Somfy's frame. A Telis sends this one every time. */
+#define ASK_SOMFY_KEY           0xA7ULL
 
 /* The slowest timer clock. The filter takes 32 us at 2 MHz, and must be shorter
    than the shortest pulse. */
@@ -126,6 +166,9 @@ static bool      ask_rx_decode_ht12e(const ask_rx_t *handle, uint8_t gap, ask_rx
 #if (ASK_USE_HCS301 == 1U)
 static bool      ask_rx_decode_hcs301(const ask_rx_t *handle, uint8_t gap, ask_rx_data_t *key);
 #endif
+#if (ASK_USE_SOMFY == 1U)
+static bool      ask_rx_decode_somfy(const ask_rx_t *handle, uint8_t gap, ask_rx_data_t *key);
+#endif
 static bool      ask_rx_same(const ask_rx_data_t *key, const ask_rx_data_t *other);
 static bool      ask_rx_frame(ask_rx_t *handle, const ask_rx_data_t *key);
 static bool      ask_rx_raw_frame(ask_rx_t *handle, uint8_t gap, uint16_t *pulses, uint16_t len);
@@ -133,11 +176,23 @@ static ask_err_t ask_tx_check(ask_tx_t *handle, uint8_t times);
 static void      ask_tx_start(ask_tx_t *handle, uint32_t frame_us);
 static ask_err_t ask_tx_wait(ask_tx_t *handle, ask_err_t err);
 static void      ask_tx_pair(const ask_tx_t *handle, uint32_t *high, uint32_t *low);
+#if (ASK_USE_SOMFY == 1U)
+static uint32_t  ask_tx_pair_somfy(const ask_tx_t *handle, uint32_t *high, uint32_t *low);
+#endif
 static void      ask_tx_load(ask_tx_t *handle);
 static void      ask_tx_stop(ask_tx_t *handle);
+#if (ASK_USE_HCS301 == 1U) || (ASK_USE_SOMFY == 1U)
+static ask_err_t ask_counter_check(uint16_t counter, uint16_t window, uint16_t *last,
+                                   uint16_t *next);
+#endif
 #if (ASK_USE_HCS301 == 1U)
 static bool      ask_hcs301_open(const ask_rx_data_t *key, uint64_t remote_key, uint16_t *counter);
 static uint32_t  ask_hcs301_decrypt(uint32_t data, uint64_t key);
+#endif
+#if (ASK_USE_SOMFY == 1U)
+static uint64_t  ask_somfy_frame(const ask_rx_data_t *key);
+static uint64_t  ask_somfy_scramble(uint64_t plain);
+static bool      ask_somfy_level(uint64_t frame, uint32_t step);
 #endif
 
 /*
@@ -426,6 +481,7 @@ ask_err_t ask_tx_send_key(ask_tx_t *handle, const ask_rx_data_t *key, uint8_t ti
 ask_err_t ask_tx_send_key_nb(ask_tx_t *handle, const ask_rx_data_t *key, uint8_t times)
 {
     ask_err_t err   = ASK_ERR_INVALID;
+    bool      ok    = false;
     uint32_t  units = 0U;
 
     assert_param(handle != NULL);
@@ -434,6 +490,8 @@ ask_err_t ask_tx_send_key_nb(ask_tx_t *handle, const ask_rx_data_t *key, uint8_t
     /* Runs once. A check that fails breaks out to the one return at the end. */
     do
     {
+        ok = (key->bits >= ASK_BITS_MIN) && (key->bits <= ASK_BITS_MAX);
+
         /* The units of a frame, by its kind. None for a kind that is not there. */
         if (key->protocol == ASK_PROTOCOL_EV1527)
         {
@@ -445,13 +503,23 @@ ask_err_t ask_tx_send_key_nb(ask_tx_t *handle, const ask_rx_data_t *key, uint8_t
             units = (ASK_HT12E_BIT_UNITS * (uint32_t)key->bits) + 1U + ASK_HT12E_GAP_UNITS;
         }
 #endif
+#if (ASK_USE_SOMFY == 1U)
+        else if (key->protocol == ASK_PROTOCOL_SOMFY)
+        {
+            /* A step of the pulses before the bits is 8 units, and the long one with its low
+               no more. What wakes the motor is shorter than the 5 pulses the first frame
+               goes without. */
+            ok    = (key->bits == ASK_SOMFY_BITS);
+            units = (2U * ASK_SOMFY_SYNC_UNITS * ASK_SOMFY_STEP_BITS) + (2U * ASK_SOMFY_BITS) +
+                    ASK_SOMFY_GAP_UNITS;
+        }
+#endif
         else
         {
             break;
         }
 
-        if ((key->bits < ASK_BITS_MIN) || (key->bits > ASK_BITS_MAX) ||
-            (key->unit_us < ASK_UNIT_MIN) || (key->unit_us > ASK_UNIT_MAX))
+        if (!ok || (key->unit_us < ASK_UNIT_MIN) || (key->unit_us > ASK_UNIT_MAX))
         {
             break;
         }
@@ -472,6 +540,17 @@ ask_err_t ask_tx_send_key_nb(ask_tx_t *handle, const ask_rx_data_t *key, uint8_t
         handle->priv.pair     = key->bits;
         handle->priv.frames   = (uint16_t)times + 1U;
 
+#if (ASK_USE_SOMFY == 1U)
+        if (key->protocol == ASK_PROTOCOL_SOMFY)
+        {
+            /* It starts with the pulse that wakes the motor, and every frame is whole. */
+            handle->priv.frame  = ask_somfy_frame(key);
+            handle->priv.pairs  = ASK_SOMFY_STEP_END;
+            handle->priv.pair   = ASK_SOMFY_STEP_WAKE;
+            handle->priv.frames = times;
+        }
+
+#endif
         ask_tx_start(handle, units * key->unit_us);
     }
     while (false);
@@ -669,7 +748,6 @@ ask_err_t ask_hcs301_check(ask_hcs301_t *remote, const ask_rx_data_t *key)
 {
     ask_err_t err     = ASK_ERR_REMOTE;
     uint16_t  counter = 0U;
-    uint16_t  ahead;
 
     assert_param(remote != NULL);
     assert_param(key != NULL);
@@ -678,24 +756,100 @@ ask_err_t ask_hcs301_check(ask_hcs301_t *remote, const ask_rx_data_t *key)
         ((key->code & ASK_HCS301_SERIAL) == remote->serial) &&
         ask_hcs301_open(key, remote->key, &counter))
     {
-        /* The remote counts its presses, round and round in 16 bits. */
-        ahead = (uint16_t)(counter - remote->counter);
-        if ((ahead == 0U) || (ahead >= ASK_HCS301_OLD))
-        {
-            err = ASK_ERR_OLD;
-        }
-        else if ((ahead <= ASK_HCS301_WINDOW) || (counter == remote->next))
-        {
-            remote->counter = counter;
-            remote->next    = counter;
-            err             = ASK_ERR_NONE;
-        }
-        else
-        {
-            /* Pressed far from here for a long time. Two in a row prove it. */
-            remote->next = (uint16_t)(counter + 1U);
-            err          = ASK_ERR_AHEAD;
-        }
+        err = ask_counter_check(counter, ASK_HCS301_WINDOW, &remote->counter, &remote->next);
+    }
+
+    return err;
+}
+
+#endif
+#if (ASK_USE_SOMFY == 1U)
+/*****************************************************************************************************/
+/**
+ * @brief Get to know a Somfy RTS remote from one press.
+ *
+ * @param[out] remote  The remote, to keep in flash. Left as it is when this fails.
+ * @param[in]  key     The data of the receiver after a press of the remote.
+ * @return ASK_ERR_NONE, or ASK_ERR_INVALID when the press is not of a Somfy.
+ */
+ask_err_t ask_somfy_learn(ask_somfy_t *remote, const ask_rx_data_t *key)
+{
+    ask_err_t err = ASK_ERR_INVALID;
+
+    assert_param(remote != NULL);
+    assert_param(key != NULL);
+
+    if (key->protocol == ASK_PROTOCOL_SOMFY)
+    {
+        remote->address = key->code & ASK_SOMFY_ADDRESS;
+        remote->counter = (uint16_t)key->hop;
+        remote->next    = (uint16_t)key->hop;
+        err             = ASK_ERR_NONE;
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Say whether a press is this remote's and a new one. After a good one, save the remote.
+ *
+ * @param[in,out] remote  The remote, from ask_somfy_learn().
+ * @param[in]     key     The data of the receiver after a press.
+ * @return ASK_ERR_NONE for a new press of this remote, ASK_ERR_REMOTE for another remote,
+ *         ASK_ERR_OLD for a press from before, or ASK_ERR_AHEAD when the next press has to show it
+ *         is right.
+ */
+ask_err_t ask_somfy_check(ask_somfy_t *remote, const ask_rx_data_t *key)
+{
+    ask_err_t err = ASK_ERR_REMOTE;
+
+    assert_param(remote != NULL);
+    assert_param(key != NULL);
+
+    if ((key->protocol == ASK_PROTOCOL_SOMFY) &&
+        ((key->code & ASK_SOMFY_ADDRESS) == remote->address))
+    {
+        err = ask_counter_check((uint16_t)key->hop, ASK_SOMFY_WINDOW, &remote->counter,
+                                &remote->next);
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Count a press of the remote the board is, and make its key. Save the remote first, then
+ *        send the key with ask_tx_send_key().
+ *
+ * @param[in,out] remote  The remote, with an address of its own. Its counter goes up by one.
+ * @param[in]     button  The button to press.
+ * @param[out]    key     The key to send.
+ * @return ASK_ERR_NONE, or ASK_ERR_INVALID for no button, or an address of 0 or of more than 24
+ *         bits. Nothing is counted then.
+ */
+ask_err_t ask_somfy_press(ask_somfy_t *remote, ask_somfy_button_t button, ask_rx_data_t *key)
+{
+    ask_err_t err = ASK_ERR_INVALID;
+
+    assert_param(remote != NULL);
+    assert_param(key != NULL);
+
+    if (((uint32_t)button >= (uint32_t)ASK_SOMFY_MY) &&
+        ((uint32_t)button <= (uint32_t)ASK_SOMFY_FLAG) && (remote->address != 0U) &&
+        (remote->address <= ASK_SOMFY_ADDRESS))
+    {
+        /* A motor takes each number once, and only one above the last. */
+        remote->counter = (uint16_t)(remote->counter + 1U);
+        remote->next    = remote->counter;
+
+        (void)memset(key, 0, sizeof(*key));
+        key->protocol = ASK_PROTOCOL_SOMFY;
+        key->code     = ((uint32_t)button << ASK_SOMFY_BUTTON_POS) | remote->address;
+        key->hop      = remote->counter;
+        key->bits     = ASK_SOMFY_BITS;
+        key->unit_us  = ASK_SOMFY_UNIT_US;
+        err           = ASK_ERR_NONE;
     }
 
     return err;
@@ -743,14 +897,10 @@ static bool ask_rx_dma_ok(const DMA_HandleTypeDef *hdma)
  */
 static bool ask_rx_release(ask_rx_t *handle)
 {
-#if (ASK_USE_HCS301 == 1U)
-    uint32_t release_ms = (handle->priv.last.protocol == ASK_PROTOCOL_HCS301)
-                              ? ASK_HCS301_RELEASE_MS
-                              : ASK_RELEASE_MS;
-#else
-    uint32_t release_ms = ASK_RELEASE_MS;
-#endif
-    bool released = false;
+    bool     slow       = (handle->priv.last.protocol == ASK_PROTOCOL_HCS301) ||
+                          (handle->priv.last.protocol == ASK_PROTOCOL_SOMFY);
+    uint32_t release_ms = slow ? ASK_LONG_RELEASE_MS : ASK_RELEASE_MS;
+    bool     released   = false;
 
     /* The last frame of a press has no edge after its gap, so it ends with the first
        edge of the next press, however much later. Forgotten here, it is not taken
@@ -797,6 +947,9 @@ static bool ask_rx_take(ask_rx_t *handle)
 #endif
 #if (ASK_USE_HCS301 == 1U)
             found = found || ask_rx_decode_hcs301(handle, i, &key);
+#endif
+#if (ASK_USE_SOMFY == 1U)
+            found = found || ask_rx_decode_somfy(handle, i, &key);
 #endif
             pressed = found && ask_rx_frame(handle, &key);
         }
@@ -1026,6 +1179,86 @@ static bool ask_rx_decode_hcs301(const ask_rx_t *handle, uint8_t gap, ask_rx_dat
 }
 
 #endif
+#if (ASK_USE_SOMFY == 1U)
+/*****************************************************************************************************/
+/**
+ * @brief Read a frame of a Somfy RTS, from its long pulse to the gap after it.
+ *
+ * @param[in]  handle  Handle from ask_rx_init().
+ * @param[in]  gap     The place of the gap in the ring.
+ * @param[out] key     The code, when there is one.
+ * @return true when it is a frame.
+ */
+static bool ask_rx_decode_somfy(const ask_rx_t *handle, uint8_t gap, ask_rx_data_t *key)
+{
+    uint32_t end   = (uint32_t)gap + ASK_RING;
+    uint32_t place = end - 1U;
+    uint32_t count = 0U;
+    uint32_t total = 0U;
+    uint32_t half  = 0U;
+    uint64_t frame = 0U;
+    uint64_t plain;
+    uint32_t pulse;
+    bool     two;
+    bool     ok;
+
+    /* Back over the highs, 56 at most, to the long one before the bits. */
+    while ((count < ASK_SOMFY_BITS) && (ask_rx_pulse(handle, place) < ASK_SOMFY_START_MIN))
+    {
+        place -= 2U;
+        count++;
+    }
+
+    pulse = ask_rx_pulse(handle, place - 1U);
+    ok    = (ask_rx_pulse(handle, place) >= ASK_SOMFY_START_MIN) &&
+            (ask_rx_pulse(handle, place) <= ASK_SOMFY_START_MAX) &&
+            (pulse >= ASK_SOMFY_SYNC_MIN) && (pulse < ASK_SOMFY_START_MIN);
+
+    /* Then on from there, half a bit at a time. The low after the long pulse comes first,
+       so every bit has its middle where half is even, and the line always changes there. */
+    for (place++; ok && (place < end); place++)
+    {
+        pulse  = ask_rx_pulse(handle, place);
+        two    = (pulse >= ASK_SOMFY_TWO_MIN);
+        ok     = (pulse >= ASK_SOMFY_ONE_MIN) && (pulse < ASK_SOMFY_SYNC_MIN) &&
+                 (!two || ((half % 2U) == 0U));
+        total += pulse;
+
+        /* The second half of a bit is its value. The highs are an odd way from the gap. */
+        if ((half != 0U) && ((half % 2U) == 0U))
+        {
+            frame = (frame << 1U) | ((end - place) % 2U);
+        }
+        half += two ? 2U : 1U;
+    }
+
+    /* A 0 at the end is low in its second half, which went over into the gap. */
+    if (half == (2U * ASK_SOMFY_BITS))
+    {
+        frame <<= 1U;
+    }
+    else
+    {
+        ok = ok && (half == ((2U * ASK_SOMFY_BITS) + 1U));
+    }
+
+    /* Each byte went out XORed with the one sent before it. So all the bytes XORed are the
+       last one sent, and with the checksum in it its two halves are the same. */
+    ok    = ok && (((frame ^ (frame >> 4U)) & 0xFU) == 0U);
+    plain = frame ^ (frame >> 8U);
+
+    /* From the top: a key, the button, the checksum, the number of the press, the address. */
+    key->protocol = ASK_PROTOCOL_SOMFY;
+    key->code     = ((uint32_t)(plain >> 20U) & (0xFUL << ASK_SOMFY_BUTTON_POS)) |
+                    ((uint32_t)plain & ASK_SOMFY_ADDRESS);
+    key->hop      = (uint32_t)(plain >> 24U) & 0xFFFFU;
+    key->bits     = ASK_SOMFY_BITS;
+    key->unit_us  = (half != 0U) ? (uint16_t)(total / half) : 0U;
+
+    return ok;
+}
+
+#endif
 /*****************************************************************************************************/
 /**
  * @brief Compare two keys. Their speed may differ a little, and says nothing.
@@ -1039,7 +1272,7 @@ static bool ask_rx_same(const ask_rx_data_t *key, const ask_rx_data_t *other)
     bool same = (key->code == other->code) && (key->bits == other->bits) &&
                 (key->protocol == other->protocol);
 
-#if (ASK_USE_HCS301 == 1U)
+#if (ASK_USE_HCS301 == 1U) || (ASK_USE_SOMFY == 1U)
     same = same && (key->hop == other->hop);
 #endif
 
@@ -1062,6 +1295,15 @@ static bool ask_rx_frame(ask_rx_t *handle, const ask_rx_data_t *key)
     bool same    = ask_rx_same(key, &handle->data);
     bool pressed = twice && (!handle->data.held || !same);
 
+#if (ASK_USE_SOMFY == 1U)
+    if (key->protocol == ASK_PROTOCOL_SOMFY)
+    {
+        /* Every half of a bit was in its place, and there is a checksum, so once is enough.
+           Each press has a number, so the same one again is never a new press. */
+        pressed = !same;
+    }
+
+#endif
     handle->priv.last      = *key;
     handle->priv.last_tick = HAL_GetTick();
 
@@ -1244,6 +1486,70 @@ static void ask_tx_pair(const ask_tx_t *handle, uint32_t *high, uint32_t *low)
 #endif
 }
 
+#if (ASK_USE_SOMFY == 1U)
+/*****************************************************************************************************/
+/**
+ * @brief Work out the next high of a Somfy's frame, and the low after it.
+ *
+ * @param[in]  handle  Handle from ask_tx_init().
+ * @param[out] high    The high in us.
+ * @param[out] low     The low in us.
+ * @return The step to go on with.
+ */
+static uint32_t ask_tx_pair_somfy(const ask_tx_t *handle, uint32_t *high, uint32_t *low)
+{
+    uint32_t unit  = handle->priv.unit_us;
+    uint32_t step  = handle->priv.pair;
+    uint64_t frame = handle->priv.frame;
+
+    if (step == ASK_SOMFY_STEP_WAKE)
+    {
+        /* Only 2 of the 7 pulses in the first frame. */
+        *high = ASK_SOMFY_WAKE_HIGH * unit;
+        *low  = ASK_SOMFY_WAKE_LOW * unit;
+        step  = ASK_SOMFY_STEP_START - 2U;
+    }
+    else if (step < ASK_SOMFY_STEP_START)
+    {
+        *high = ASK_SOMFY_SYNC_UNITS * unit;
+        *low  = ASK_SOMFY_SYNC_UNITS * unit;
+        step++;
+    }
+    else
+    {
+        /* The long pulse and its low, or nothing yet. */
+        *high = 0U;
+        *low  = 0U;
+        if (step == ASK_SOMFY_STEP_START)
+        {
+            *high = ASK_SOMFY_START_US;
+            *low  = unit;
+            step++;
+        }
+
+        /* The high as long as it lasts, 1 half of a bit or 2, then the low. The first bit of
+           every frame is a 1, so after the long pulse the low goes on. */
+        while ((step != ASK_SOMFY_STEP_END) && ask_somfy_level(frame, step))
+        {
+            *high += unit;
+            step++;
+        }
+        while ((step != ASK_SOMFY_STEP_END) && !ask_somfy_level(frame, step))
+        {
+            *low += unit;
+            step++;
+        }
+
+        if (step == ASK_SOMFY_STEP_END)
+        {
+            *low += ASK_SOMFY_GAP_UNITS * unit;
+        }
+    }
+
+    return step;
+}
+
+#endif
 /*****************************************************************************************************/
 /**
  * @brief Hand the timer its next period: a high and the low after it.
@@ -1254,6 +1560,7 @@ static void ask_tx_load(ask_tx_t *handle)
 {
     uint32_t high = 0U;
     uint32_t low  = ASK_TX_REST_US;
+    uint32_t next = (uint32_t)handle->priv.pair + 1U;
 
     if (handle->priv.frames == 0U)
     {
@@ -1266,12 +1573,18 @@ static void ask_tx_load(ask_tx_t *handle)
             high = handle->priv.raw[2U * (uint32_t)handle->priv.pair];
             low  = handle->priv.raw[(2U * (uint32_t)handle->priv.pair) + 1U];
         }
+#if (ASK_USE_SOMFY == 1U)
+        else if (handle->priv.protocol == ASK_PROTOCOL_SOMFY)
+        {
+            next = ask_tx_pair_somfy(handle, &high, &low);
+        }
+#endif
         else
         {
             ask_tx_pair(handle, &high, &low);
         }
 
-        handle->priv.pair = (uint16_t)(handle->priv.pair + 1U);
+        handle->priv.pair = (uint16_t)next;
         if (handle->priv.pair == handle->priv.pairs)
         {
             handle->priv.pair   = 0U;
@@ -1296,6 +1609,45 @@ static void ask_tx_stop(ask_tx_t *handle)
     handle->priv.busy = false;
 }
 
+#if (ASK_USE_HCS301 == 1U) || (ASK_USE_SOMFY == 1U)
+/*****************************************************************************************************/
+/**
+ * @brief See whether the number of a press is a new one, and remember it when it is.
+ *
+ * @param[in]     counter  The number of the press.
+ * @param[in]     window   How many presses nobody heard are forgiven.
+ * @param[in,out] last     The number of the last good press.
+ * @param[in,out] next     The number that would prove one too far ahead.
+ * @return ASK_ERR_NONE for a new press, ASK_ERR_OLD, or ASK_ERR_AHEAD.
+ */
+static ask_err_t ask_counter_check(uint16_t counter, uint16_t window, uint16_t *last,
+                                   uint16_t *next)
+{
+    ask_err_t err = ASK_ERR_AHEAD;
+
+    /* A remote counts its presses, round and round in 16 bits. */
+    uint16_t ahead = (uint16_t)(counter - *last);
+
+    if ((ahead == 0U) || (ahead >= ASK_COUNTER_OLD))
+    {
+        err = ASK_ERR_OLD;
+    }
+    else if ((ahead <= window) || (counter == *next))
+    {
+        *last = counter;
+        *next = counter;
+        err   = ASK_ERR_NONE;
+    }
+    else
+    {
+        /* Pressed far from here for a long time. Two in a row prove it. */
+        *next = (uint16_t)(counter + 1U);
+    }
+
+    return err;
+}
+
+#endif
 #if (ASK_USE_HCS301 == 1U)
 /*****************************************************************************************************/
 /**
@@ -1351,6 +1703,64 @@ static uint32_t ask_hcs301_decrypt(uint32_t data, uint64_t key)
     }
 
     return data;
+}
+
+#endif
+#if (ASK_USE_SOMFY == 1U)
+/*****************************************************************************************************/
+/**
+ * @brief Make the frame of a Somfy from a key, with its checksum.
+ *
+ * @param[in] key  The key.
+ * @return The 56 bits, the way they go out.
+ */
+static uint64_t ask_somfy_frame(const ask_rx_data_t *key)
+{
+    /* From the top: a key, the button, the checksum, the number of the press, the address. */
+    uint64_t plain = (ASK_SOMFY_KEY << 48U) |
+                     ((uint64_t)((key->code >> ASK_SOMFY_BUTTON_POS) & 0xFU) << 44U) |
+                     ((uint64_t)(key->hop & 0xFFFFU) << 24U) | (key->code & ASK_SOMFY_ADDRESS);
+
+    /* The checksum makes all the halves of a byte XORed a 0. The last byte that goes out is
+       all the bytes XORed, so what is missing is the difference of its two halves. */
+    uint64_t sum = ask_somfy_scramble(plain);
+
+    sum = (sum ^ (sum >> 4U)) & 0xFU;
+
+    return ask_somfy_scramble(plain | (sum << 40U));
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief XOR every byte with the one sent before it.
+ *
+ * @param[in] plain  The bytes, the first one at the top.
+ * @return What goes out.
+ */
+static uint64_t ask_somfy_scramble(uint64_t plain)
+{
+    /* Each byte with one before it, then with two more, then with four: that is all of them. */
+    plain ^= plain >> 8U;
+    plain ^= plain >> 16U;
+    plain ^= plain >> 32U;
+
+    return plain;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Say whether the line is high in one half of a bit.
+ *
+ * @param[in] frame  The 56 bits, the way they go out.
+ * @param[in] step   The step of the frame, ASK_SOMFY_STEP_BITS for the first half of the first bit.
+ * @return true when it is.
+ */
+static bool ask_somfy_level(uint64_t frame, uint32_t step)
+{
+    uint32_t half = step - ASK_SOMFY_STEP_BITS;
+
+    /* A 1 is high in its second half, and a 0 in its first. */
+    return ((frame >> (ASK_SOMFY_BITS - 1U - (half / 2U))) & 1U) == (half % 2U);
 }
 
 #endif

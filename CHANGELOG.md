@@ -26,6 +26,9 @@ with its new one, under "Coming from version 3".
 - **Rolling codes of HCS301 remotes**, with `ASK_USE_HCS301`: the serial number and the
   keys, and with the key of the manufacturer `ask_hcs301_check()` says whether a press
   is new or a recording.
+- **Somfy RTS, received and sent**, with `ASK_USE_SOMFY`: `ask_somfy_press()` makes the
+  board a remote that a motor can learn, and `ask_somfy_check()` says whether a press of a
+  remote is a new one.
 - **Any other remote as raw pulses**: `ask_rx_raw()` records it into memory of yours, and
   `ask_tx_send_raw()` plays it.
 - A code is one number of 8 to 32 bits, with its length and its speed found by

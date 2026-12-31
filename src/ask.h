@@ -49,6 +49,12 @@
 #error "ASK_USE_HCS301 must be 0 or 1"
 #endif
 
+#ifndef ASK_USE_SOMFY
+#define ASK_USE_SOMFY           0U
+#elif (ASK_USE_SOMFY != 0U) && (ASK_USE_SOMFY != 1U)
+#error "ASK_USE_SOMFY must be 0 or 1"
+#endif
+
 #ifndef ASK_LONG_MS
 #define ASK_LONG_MS             1000U
 #endif
@@ -77,9 +83,9 @@ extern "C"
 #define ASK_UNIT_MIN            50U
 #define ASK_UNIT_MAX            1000U
 
-/* Pulses the receiver keeps, a power of two. A frame of 24 bits is 50 of them, and one
-   of an HCS301 156. */
-#if (ASK_USE_HCS301 == 1U)
+/* Pulses the receiver keeps, a power of two. A frame of 24 bits is 50 of them, one of an
+   HCS301 156, and one of a Somfy up to 128. */
+#if (ASK_USE_HCS301 == 1U) || (ASK_USE_SOMFY == 1U)
 #define ASK_RING                256U
 #else
 #define ASK_RING                128U
@@ -97,14 +103,14 @@ extern "C"
  */
 typedef enum
 {
-    ASK_ERR_NONE    = 0, /**< Done, or from an _nb call, started.                      */
-    ASK_ERR_INVALID = 1, /**< No init, a value out of range, or the DMA set up wrong.  */
-    ASK_ERR_BUSY    = 2, /**< A code is still going out.                               */
-    ASK_ERR_HAL     = 3, /**< The HAL refused to start the timer.                      */
-    ASK_ERR_TIMEOUT = 4, /**< The timer's interrupt does not come.                     */
-    ASK_ERR_REMOTE  = 5, /**< HCS301: another remote, or the wrong manufacturer key.   */
-    ASK_ERR_OLD     = 6, /**< HCS301: a press from before, sent again by someone.      */
-    ASK_ERR_AHEAD   = 7, /**< HCS301: many presses were missed. The next one counts.   */
+    ASK_ERR_NONE    = 0, /**< Done, or from an _nb call, started.                          */
+    ASK_ERR_INVALID = 1, /**< No init, a value out of range, or the DMA set up wrong.      */
+    ASK_ERR_BUSY    = 2, /**< A code is still going out.                                   */
+    ASK_ERR_HAL     = 3, /**< The HAL refused to start the timer.                          */
+    ASK_ERR_TIMEOUT = 4, /**< The timer's interrupt does not come.                         */
+    ASK_ERR_REMOTE  = 5, /**< Rolling code: another remote, or the wrong manufacturer key. */
+    ASK_ERR_OLD     = 6, /**< Rolling code: a press from before, sent again by someone.    */
+    ASK_ERR_AHEAD   = 7, /**< Rolling code: many presses were missed. The next one counts. */
 
 } ask_err_t;
 
@@ -131,6 +137,7 @@ typedef enum
     ASK_PROTOCOL_EV1527 = 1, /**< EV1527, PT2262 and copies. Bits of 4 units, the high first.  */
     ASK_PROTOCOL_HT12E  = 2, /**< HT12E, HT6P20, CAME, Nice FLO. Bits of 3 units, low first.   */
     ASK_PROTOCOL_HCS301 = 3, /**< HCS301, a code that changes with every press. Received only. */
+    ASK_PROTOCOL_SOMFY  = 4, /**< Somfy RTS, with a number that goes up with every press.      */
 
 } ask_protocol_t;
 
@@ -140,15 +147,15 @@ typedef enum
  */
 typedef struct
 {
-    uint32_t       code;     /**< The last key, its last bit in bit 0.                  */
-#if (ASK_USE_HCS301 == 1U)
-    uint32_t       hop;      /**< HCS301: the half of the code that changes, encrypted. */
+    uint32_t       code;     /**< The last key, its last bit in bit 0.                     */
+#if (ASK_USE_HCS301 == 1U) || (ASK_USE_SOMFY == 1U)
+    uint32_t       hop;      /**< What changes: HCS301 its half encrypted, Somfy a number. */
 #endif
-    uint32_t       held_ms;  /**< How long it was down, so far.                         */
-    uint16_t       unit_us;  /**< The unit of the last key in us.                       */
-    uint8_t        bits;     /**< Bits in the code, 0 before the first key.             */
-    bool           held;     /**< The key is still down.                                */
-    ask_protocol_t protocol; /**< How it is sent.                                       */
+    uint32_t       held_ms;  /**< How long it was down, so far.                            */
+    uint16_t       unit_us;  /**< The unit of the last key in us.                          */
+    uint8_t        bits;     /**< Bits in the code, 0 before the first key.                */
+    bool           held;     /**< The key is still down.                                   */
+    ask_protocol_t protocol; /**< How it is sent.                                          */
 
 } ask_rx_data_t;
 
@@ -193,12 +200,15 @@ typedef struct
     const uint16_t    *raw;     /**< The pulses going out, or NULL for a code.     */
     uint32_t          channel;  /**< Its channel, TIM_CHANNEL_1 to TIM_CHANNEL_4.  */
     uint32_t          code;     /**< The code going out.                           */
+#if (ASK_USE_SOMFY == 1U)
+    uint64_t          frame;    /**< The 56 bits of a Somfy, the way they go out.  */
+#endif
     uint32_t          start;    /**< The HAL_GetTick() it started at.              */
     uint32_t          limit;    /**< The ms after which it is stuck.               */
     ask_protocol_t    protocol; /**< How the code is sent.                         */
     uint16_t          unit_us;  /**< Its unit in us.                               */
     uint16_t          pairs;    /**< Pairs of a high and a low in a frame.         */
-    __IO uint16_t     pair;     /**< The pair of the frame to hand out next.       */
+    __IO uint16_t     pair;     /**< The pair, or a Somfy's step, to go next.   */
     __IO uint16_t     frames;   /**< Frames left to hand out.                      */
     __IO bool         ending;   /**< The last pair is out, and the line stays low. */
     __IO bool         busy;     /**< A code is going out.                          */
@@ -229,6 +239,38 @@ typedef struct
     uint16_t next;    /**< After a press too far ahead, the number to come next. */
 
 } ask_hcs301_t;
+
+#endif
+#if (ASK_USE_SOMFY == 1U)
+/*****************************************************************************************************/
+/**
+ * @brief The buttons of a Somfy RTS remote: data.code >> 24, and what ask_somfy_press() takes.
+ */
+typedef enum
+{
+    ASK_SOMFY_MY       = 1,  /**< My, which is also stop.                     */
+    ASK_SOMFY_UP       = 2,  /**< Up.                                         */
+    ASK_SOMFY_MY_UP    = 3,  /**< My and up together.                         */
+    ASK_SOMFY_DOWN     = 4,  /**< Down.                                       */
+    ASK_SOMFY_MY_DOWN  = 5,  /**< My and down together.                       */
+    ASK_SOMFY_UP_DOWN  = 6,  /**< Up and down together.                       */
+    ASK_SOMFY_PROG     = 8,  /**< Prog: a motor learns or forgets the remote. */
+    ASK_SOMFY_SUN_FLAG = 9,  /**< Turn the sun sensor on.                     */
+    ASK_SOMFY_FLAG     = 10, /**< Turn the sun sensor off.                    */
+
+} ask_somfy_button_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief A Somfy RTS remote: one you know, or the one the board is. Keep it in flash or an EEPROM.
+ */
+typedef struct
+{
+    uint32_t address; /**< Its address, 24 bits.                                 */
+    uint16_t counter; /**< The number of its last press.                         */
+    uint16_t next;    /**< After a press too far ahead, the number to come next. */
+
+} ask_somfy_t;
 
 #endif
 /*
@@ -328,6 +370,26 @@ ask_err_t ask_hcs301_learn(ask_hcs301_t *remote, const ask_rx_data_t *key, uint6
  * @brief Say whether a press is this remote's and a new one. After a good one, save the remote.
  */
 ask_err_t ask_hcs301_check(ask_hcs301_t *remote, const ask_rx_data_t *key);
+
+#endif
+#if (ASK_USE_SOMFY == 1U)
+/*****************************************************************************************************/
+/**
+ * @brief Get to know a Somfy RTS remote from one press.
+ */
+ask_err_t ask_somfy_learn(ask_somfy_t *remote, const ask_rx_data_t *key);
+
+/*****************************************************************************************************/
+/**
+ * @brief Say whether a press is this remote's and a new one. After a good one, save the remote.
+ */
+ask_err_t ask_somfy_check(ask_somfy_t *remote, const ask_rx_data_t *key);
+
+/*****************************************************************************************************/
+/**
+ * @brief Count a press of the board's own remote and make its key. Save it, then ask_tx_send_key().
+ */
+ask_err_t ask_somfy_press(ask_somfy_t *remote, ask_somfy_button_t button, ask_rx_data_t *key);
 
 #endif
 #ifdef __cplusplus
