@@ -41,3 +41,12 @@ endfunction()
 # itself, and the GPDMA of the H5, U5 and H7RS, a linked list that counts bytes.
 ask_suite(ask)
 ask_suite(ask_gpdma STUB_GPDMA)
+
+# Other settings. ASK_CONFIG_H is the guard of ask_config.h, so that file is skipped
+# and what is not named here is the header's default.
+ask_suite(ask_defaults ASK_CONFIG_H)
+ask_suite(ask_no_long ASK_CONFIG_H ASK_LONG_MS=0U)
+ask_suite(ask_no_repeat ASK_CONFIG_H ASK_REPEAT_MS=0U)
+ask_suite(ask_no_ht12e ASK_CONFIG_H ASK_USE_HT12E=0U)
+ask_suite(ask_hcs301 ASK_CONFIG_H ASK_USE_HCS301=1U)
+ask_suite(ask_hcs301_gpdma STUB_GPDMA ASK_CONFIG_H ASK_USE_HCS301=1U ASK_USE_HT12E=0U)

@@ -44,6 +44,7 @@
 #define HAL_MAX_DELAY               0xFFFFFFFFU
 
 #define TIM_CR1_CEN                 (0x1UL << 0U)
+#define TIM_CR1_ARPE                (0x1UL << 7U)
 #define TIM_EGR_UG                  (0x1UL << 0U)
 
 #define TIM_CHANNEL_1               0x00000000U
@@ -64,7 +65,7 @@
 
 #define __HAL_TIM_SET_PRESCALER(__HANDLE__, __PRESC__) ((__HANDLE__)->Instance->PSC = (__PRESC__))
 #define __HAL_TIM_SET_AUTORELOAD(__HANDLE__, __AUTORELOAD__)                                          \
-    ((__HANDLE__)->Instance->ARR = (__AUTORELOAD__))
+    stub_set_autoreload((__HANDLE__), (__AUTORELOAD__))
 #define __HAL_TIM_SET_CLOCKDIVISION(__HANDLE__, __CKD__) ((__HANDLE__)->Init.ClockDivision = (__CKD__))
 
 /* Functions here, so the model sees them in the order the library writes. */
@@ -285,6 +286,7 @@ HAL_StatusTypeDef HAL_TIM_PWM_Start(TIM_HandleTypeDef *htim, uint32_t Channel);
 /**
  * @brief Write a channel's compare value, which counts from the next period on.
  */
+void stub_set_autoreload(TIM_HandleTypeDef *htim, uint32_t value);
 void stub_set_compare(TIM_HandleTypeDef *htim, uint32_t channel, uint32_t compare);
 
 /*****************************************************************************************************/

@@ -4,7 +4,7 @@
 [![Stars](https://img.shields.io/github/stars/nimaltd/ask?style=social)](https://github.com/nimaltd/ask)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE.md)
 
-Receive and send the codes of 315 and 433 MHz remotes, EV1527, PT2262, PT2264 and those like them, written in C for the STM32 HAL.
+Receive and send the codes of 315 and 433 MHz remotes, written in C for the STM32 HAL: EV1527, PT2262, HT12E, HT6P20, CAME, Nice FLO and those like them, the rolling codes of HCS301, and any other remote as raw pulses.
 
 A timer and its DMA take every pulse of the receiver in hardware, so the noise these receivers give all day costs the CPU no interrupt. It works on any STM32 family with a DMA, bare metal or with an RTOS.
 
@@ -13,14 +13,17 @@ A timer and its DMA take every pulse of the receiver in hardware, so the noise t
 ## ✨ What you get
 
 - `ask_rx_read()`, called on every pass of your loop: true once for each press, with the code, and `held` for as long as the key is down
-- `ask_tx_send()` for sending a code, and `ask_tx_send_nb()` for a loop that must not wait
-- Learn and copy: what was received has the code, its bits and its speed, all that sending it again needs
+- `ask_rx_event()` in its place, for more than a press: a click, a long press, and a repeat while the key is held
+- `ask_tx_send()` for sending a code, and an `_nb` form of every call that sends, for a loop that must not wait
+- Learn and copy: `ask_tx_send_key()` sends what was received, of whatever kind it is
+- `ask_rx_raw()` and `ask_tx_send_raw()` record and play a remote of a kind the library does not know, pulse by pulse, in memory of yours
+- HCS301 remotes: the serial number and the keys as they are, and with the key of their manufacturer whether a press is new or a recording. Off until you turn it on
 - Codes of 8 to 32 bits at any speed, a short pulse of 50 us to 1 ms, found by itself
 - A code counts only when it comes twice in a row, as every remote sends it, so noise is not taken for a key
 - Receivers that stretch or shrink the pulses, as the cheap ones do, are read all the same
 - Each half stands alone: only receiving, only sending, or both, each on a timer of its own
-- No configuration file. There is nothing to set
-- Small: 1.2 KB of flash for both halves, 284 bytes of RAM for a receiver and 28 for a transmitter
+- Four settings, in `ask_config.h`: two kinds of remotes to turn on or off, when a press is a long one, and how fast it repeats. An update keeps them
+- Small: 2.5 KB of flash for both halves, 316 bytes of RAM for a receiver and 40 for a transmitter. HCS301 takes 0.8 KB of flash and 264 bytes of RAM more
 - Unit tested on every commit, against remotes, noise and timers of the tests' own
 
 ---
@@ -28,11 +31,11 @@ A timer and its DMA take every pulse of the receiver in hardware, so the noise t
 ## 📁 Layout
 
 ```
-src/    ask.h, ask.c, ask_version.h
+src/    ask.h, ask.c, ask_config.h, ask_version.h
 test/   host unit tests, run on a PC
 ```
 
-Installed into a project, the code keeps its `src/` folder, with the README, changelog and licence files around it. There is no `test/`: the section below about the tests refers to this repository, not to an installed copy.
+Installed into a project, the code keeps its `src/` folder, with your `ask_config.h` beside `ask.h`, and the README, changelog and licence files around it. There is no `test/`: the section below about the tests refers to this repository, not to an installed copy.
 
 `ask_version.h` is for code that needs to know the version: `#if ASK_VERSION >= ASK_VERSION_OF(4, 0, 0)`, or `ASK_VERSION_STRING` to print it.
 
@@ -40,7 +43,7 @@ Installed into a project, the code keeps its `src/` folder, with the README, cha
 
 ## ⚙️ Installing it
 
-[libNIMA](https://github.com/nimaltd/libNIMA) copies the library into your project and adds it to your CMake, STM32CubeIDE, Keil, IAR or Makefile project for you. Your project file is backed up first.
+[libNIMA](https://github.com/nimaltd/libNIMA) copies the library into your project, `ask_config.h` included, and adds it to your CMake, STM32CubeIDE, Keil, IAR or Makefile project for you. Your project file is backed up first.
 
 Get it once per machine from [its releases page](https://github.com/nimaltd/libNIMA/releases/latest): the installer for Windows, macOS or Linux, which puts the `libnima` command on your PATH as well.
 
@@ -64,7 +67,7 @@ Only the files the library needs are copied into your project, and the zip is le
 
 ### Updating, and pinning a version
 
-Run the same command again, and every file is replaced. A file you changed is saved to a `.bak` first. osal is updated only when ask needs a newer one, and your `osal_config.h` keeps its settings.
+Run the same command again. Every file is replaced, and your settings in `ask_config.h` are kept: whatever is between `USER CODE BEGIN ASK_CONFIGURATION` and `USER CODE END ASK_CONFIGURATION`. Anything you changed outside those lines is saved to a `.bak` file first. osal is updated only when ask needs a newer one, and your `osal_config.h` keeps its settings.
 
 By default you get the newest code on `main`. To hold a project on one version, add `--ref` with a commit:
 
@@ -74,7 +77,7 @@ libnima nimaltd/ask --ref eb750ed
 
 ### Or copy the files in by hand
 
-1. Copy `src/ask.h` and `src/ask_version.h` into your project's `Core/Inc`
+1. Copy `src/ask.h`, `src/ask_config.h` and `src/ask_version.h` into your project's `Core/Inc`
 2. Copy `src/ask.c` into your project's `Core/Src`
 3. Copy every header in the `src` folder of [osal](https://github.com/nimaltd/osal) into `Core/Inc`
 
@@ -124,11 +127,35 @@ For any other timer with a PWM channel:
 1. **Clock Source**: Internal Clock. The channel wired to the transmitter: **PWM Generation CHx**, PWM mode 1, Pulse 0, CH Polarity High
 2. **NVIC Settings**: the timer's update interrupt, or its global interrupt, **on**
 
-`ask_tx_init()` sets the prescaler, and each code its own period, so this timer is the transmitter's alone as well. The interrupt may have the lowest priority: it has a whole bit to get there, 1.4 ms for most remotes.
+`ask_tx_init()` sets the prescaler, and each code its own period, so this timer is the transmitter's alone as well. The interrupt may have the lowest priority: it has a pulse and the low after it to get there, 1.4 ms for an EV1527 of 350 us, and 0.6 ms at the least for an HT12E.
 
 ### The clock
 
 Both inits want the timer's clock in MHz. It is in CubeMX's Clock Configuration, as "APB1 Timer clocks" or "APB2 Timer clocks", whichever bus your timer is on: the datasheet's block diagram says which. On most families TIM1, TIM8 and TIM15 to TIM17 are on APB2, and TIM2 to TIM7 on APB1. A family with one APB, such as the F0, G0 or C0, has one number for every timer. Use a clock of whole MHz, 2 or more for receiving.
+
+---
+
+## 🔧 Configuration
+
+ask's settings are in `ask_config.h`, between its `USER CODE` lines. As they come they are right for most projects.
+
+```c
+#define ASK_USE_HT12E           1U
+#define ASK_USE_HCS301          0U
+#define ASK_LONG_MS             1000U
+#define ASK_REPEAT_MS           200U
+```
+
+| Setting | What it does | Values |
+|---|---|---|
+| `ASK_USE_HT12E` | Receive and send HT12E, HT6P20, CAME and Nice FLO too | 1, or 0 to save 0.35 KB of flash |
+| `ASK_USE_HCS301` | Receive the [rolling codes of HCS301 remotes](#rolling-codes-of-an-hcs301) too. It takes 0.8 KB of flash, and 264 bytes of RAM for each receiver | 0, or 1 |
+| `ASK_LONG_MS` | How long a key is down before `ask_rx_event()` tells of `ASK_EVENT_LONG` | ms, 0 for never |
+| `ASK_REPEAT_MS` | The time from there to the first `ASK_EVENT_REPEAT`, and from each to the next | ms, 0 for none |
+
+EV1527, PT2262 and raw pulses are always there, and need no setting. The last two settings are for `ask_rx_event()` only: `ask_rx_read()` does not look at them.
+
+The timers, their clock and the channel are no settings: you give them to `ask_rx_init()` and `ask_tx_init()`. The speed and the length of a code are found by themselves.
 
 ---
 
@@ -160,7 +187,7 @@ int main(void)
 }
 ```
 
-`ask_rx_read()` never waits. The DMA keeps the pulses meanwhile, but not for ever: **call it at least every 50 ms** for a remote with a short pulse of 350 us, which is what most have. Every 20 ms is enough for the fast ones too. A loop that comes later misses presses.
+`ask_rx_read()` never waits. The DMA keeps the pulses meanwhile, but not for ever: **call it at least every 50 ms** for a remote with a short pulse of 350 us, which is what most have, and for an HCS301. Every 20 ms is enough for the fast ones too. A loop that comes later misses presses.
 
 `rx.data.code` stays until the next press. `rx.data.held` is true while the key is down, and goes back to false 200 ms after the last of it was received, at the next `ask_rx_read()`. So a light that is on while the key is down is one line:
 
@@ -169,12 +196,56 @@ ask_rx_read(&rx);
 HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, (rx.data.held && (rx.data.code == MY_KEY)) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 ```
 
+### Clicks, long presses and repeats
+
+`ask_rx_event()` takes the place of `ask_rx_read()` and says what the key did:
+
+```c
+switch (ask_rx_event(&rx))
+{
+    case ASK_EVENT_CLICK:                           /* let go before 1 s */
+        toggle_light();
+        break;
+
+    case ASK_EVENT_LONG:                            /* down for 1 s */
+    case ASK_EVENT_REPEAT:                          /* and every 200 ms after that */
+        dim_light();
+        break;
+
+    default:
+        break;
+}
+```
+
+| Event | When |
+|---|---|
+| `ASK_EVENT_NONE` | Nothing new, on most passes |
+| `ASK_EVENT_PRESS` | The key goes down, the moment `ask_rx_read()` is true |
+| `ASK_EVENT_CLICK` | It was let go before it was a long press |
+| `ASK_EVENT_LONG` | It has been down for `ASK_LONG_MS`, 1000 as it comes |
+| `ASK_EVENT_REPEAT` | It is still down, every `ASK_REPEAT_MS` after that, 200 as it comes |
+
+`rx.data.code` is the key the event is about. The two times are in `ask_config.h`, and 0 turns either off. Call one of the two functions, not both: each takes the presses the other would have told of.
+
+A remote says nothing when its key goes up, it only falls silent. So `ASK_EVENT_CLICK` comes 200 ms after the key was let go. `rx.data.held_ms` does not count those 200 ms: it is the time from the press to the last frame that came, to a frame, 45 ms for most remotes. It works with `ask_rx_read()` too, and stays until the next press.
+
+A key pressed within those 200 ms of another is told as the next press, and the first one gets no `ASK_EVENT_CLICK`.
+
 ### What is in a code
 
-| Chip | Bits | What they are |
-|---|---|---|
-| EV1527 and its copies | 24 | `code >> 4` is the remote, 20 bits burnt in at the factory, and `code & 0xF` its keys |
-| PT2262, PT2264, SC2262 | 24 | 12 pins of two bits each, the first pin first: `00` for low, `11` for high, `01` for not connected. Most remotes have 8 of address, then 4 of data |
+`rx.data.protocol` says which kind it is, and `rx.data.bits` how long:
+
+| Chip | Protocol | Bits | What they are |
+|---|---|---|---|
+| EV1527 and its copies | `ASK_PROTOCOL_EV1527` | 24 | `code >> 4` is the remote, 20 bits burnt in at the factory, and `code & 0xF` its keys |
+| PT2262, PT2264, SC2262 | `ASK_PROTOCOL_EV1527` | 24 | 12 pins of two bits each, the first pin first: `00` for low, `11` for high, `01` for not connected. Most remotes have 8 of address, then 4 of data |
+| HT12E | `ASK_PROTOCOL_HT12E` | 12 | 8 of address, from its switches, then 4 of data |
+| HT6P20 | `ASK_PROTOCOL_HT12E` | 28 | The remote, its keys, and 4 bits that are always the same |
+| CAME | `ASK_PROTOCOL_HT12E` | 12, 18, 24 or 25 | The remote and its key |
+| Nice FLO | `ASK_PROTOCOL_HT12E` | 12 or 24 | The remote and its key |
+| HCS301 | `ASK_PROTOCOL_HCS301` | 66 | [Below](#rolling-codes-of-an-hcs301) |
+
+The four in the middle send their bits the same way, and differ only in speed and length, so they are one protocol here. A code of theirs with every bit the same is not read as one: it would be a square wave of any kind.
 
 A key that is pressed together with another sends both its bits, so on an EV1527 look at each bit of `code & 0xF` by itself.
 
@@ -221,21 +292,89 @@ if (sending && (ask_tx_process(&tx) != ASK_ERR_BUSY))
 
 ### Learning a remote
 
-What was received is all that sending needs:
+What was received is all that sending needs, of whatever kind it is:
 
 ```c
 if (ask_rx_read(&rx))
 {
-    ask_tx_send(&tx, rx.data.code, rx.data.bits, rx.data.unit_us, 8);
+    ask_tx_send_key(&tx, &rx.data, 8);
 }
 ```
 
+To send a code of an HT12E with no remote at hand, fill in an `ask_rx_data_t` yourself: `protocol`, `code`, `bits` and `unit_us`. `ask_tx_send()` is the same for an EV1527 in one line.
+
 Keep `rx.data` in flash or an EEPROM, and the board is a copy of the remote. Mind that a receiver beside the transmitter hears it as well: here it would send its own code again and again. Look at which code came before you send, or read and drop what comes while you send.
+
+### A remote of another kind
+
+A remote the library has no name for can still be recorded and played, as long as it sends the same frame again and again:
+
+```c
+uint16_t pulses[68];                                /* two for each bit, and a few */
+uint16_t len = 0;
+
+/* While you learn, on every pass, in place of ask_rx_read(). */
+if (len == 0)
+{
+    len = ask_rx_raw(&rx, pulses, 68);
+}
+
+/* Later. */
+ask_tx_send_raw(&tx, pulses, len, 8);
+```
+
+`ask_rx_raw()` returns 0 until the same frame came twice in a row, and then how many pulses it has. They are in us, a high, a low and so on, with the gap last, so save the first `len` of them. A frame has 16 pulses or more, 126 at most, and a gap of at least 4 ms. The memory has to be the same at every call, as the first frame waits there for the second.
+
+It does not say which key was pressed, only plays it. And it does not help with a rolling code: that one plays, and the other side knows it already.
+
+### Rolling codes of an HCS301
+
+Set `ASK_USE_HCS301` to 1 in `ask_config.h`, and `ask_rx_read()` takes these remotes as well. One frame has two halves:
+
+| | What it is |
+|---|---|
+| `rx.data.code` | The same at every press: `code & 0x0FFFFFFF` is the serial number, and `code >> 28` the keys, a bit for each |
+| `rx.data.hop` | Another one at every press: the keys again and a counter, encrypted with KeeLoq |
+
+`code` alone tells you which remote and which key, and needs no secret. But anyone can record it and send it again. To know that a press is a new one you need the key of the manufacturer, 64 bits, which is in every remote it makes: your own, when you program your remotes, or the one the maker gives you. The library has none.
+
+```c
+static ask_hcs301_t remote;                         /* one for each remote you know */
+
+if (ask_rx_read(&rx) && (rx.data.protocol == ASK_PROTOCOL_HCS301))
+{
+    if (learning)
+    {
+        if (ask_hcs301_learn(&remote, &rx.data, MAKER_KEY) == ASK_ERR_NONE)
+        {
+            save(&remote);
+        }
+    }
+    else if (ask_hcs301_check(&remote, &rx.data) == ASK_ERR_NONE)
+    {
+        save(&remote);                              /* its counter has moved */
+        do_what_key_says(rx.data.code >> 28);
+    }
+}
+```
+
+An `ask_hcs301_t` is 16 bytes, and where they are kept is up to you, in flash or in an EEPROM. **Save it after each good press as well.** If not, every press since the last save counts as new again after a power cut.
+
+| `ask_hcs301_check()` returns | When |
+|---|---|
+| `ASK_ERR_NONE` | A press of this remote, and a new one. Up to 16 that nobody heard are forgiven |
+| `ASK_ERR_REMOTE` | Another remote. With several, try the next one |
+| `ASK_ERR_OLD` | A press from before: someone recorded it |
+| `ASK_ERR_AHEAD` | The remote was pressed more than 16 times out of reach. Press it once more, and that one counts |
+
+`ask_hcs301_learn()` finds by itself whether the maker gives each remote a key made from its serial number, which most do, or one key to all of them. Remotes that send a seed to be learnt are not supported, and neither is sending an HCS301 code.
+
+KeeLoq is from the 1980s, and has been broken by people with the time and the tools for it. It keeps out a neighbour with a recorder, not a thief who knows it.
 
 ### What it does not do
 
-- **Rolling codes**, such as HCS301 and the keys of cars. Every press of those is another code
-- **Security.** The codes it reads are fixed, and anyone with a receiver can copy one, as above. Do not let one alone open a door
+- **The keys of cars**, and rolling codes other than an HCS301
+- **Security.** All codes but those of an HCS301 are fixed, and anyone with a receiver can copy one, as above. Do not let one alone open a door
 - **Data between two boards.** It is for short codes, sent again and again, with no checksum
 
 Your country has rules on how strong and how often you may send at 315 and 433 MHz.
@@ -267,18 +406,27 @@ Use a handle from one thread only, and not from an interrupt, apart from `ask_tx
 |---|---|
 | `ask_err_t ask_rx_init(ask_rx_t *handle, TIM_HandleTypeDef *htim, uint16_t mhz)` | Set up a receiver on channel 1 of a timer, and start listening |
 | `bool ask_rx_read(ask_rx_t *handle)` | Take in what was received: true once for each press |
+| `ask_event_t ask_rx_event(ask_rx_t *handle)` | The same, and says what the key did: a press, a click, a long press or a repeat |
+| `uint16_t ask_rx_raw(ask_rx_t *handle, uint16_t *pulses, uint16_t size)` | Record a remote of another kind: 0 until the same frame came twice, then its pulses |
 | `ask_err_t ask_tx_init(ask_tx_t *handle, TIM_HandleTypeDef *htim, uint16_t mhz, uint32_t channel)` | Set up a transmitter on a PWM channel, and hold it silent |
-| `ask_err_t ask_tx_send(ask_tx_t *handle, uint32_t code, uint8_t bits, uint16_t unit_us, uint8_t times)` | Send a code, and return once it is out |
-| `ask_err_t ask_tx_send_nb(...)`, the same arguments | Start sending a code, and return at once |
+| `ask_err_t ask_tx_send(ask_tx_t *handle, uint32_t code, uint8_t bits, uint16_t unit_us, uint8_t times)` | Send a code as an EV1527, and return once it is out |
+| `ask_err_t ask_tx_send_key(ask_tx_t *handle, const ask_rx_data_t *key, uint8_t times)` | The same for a key as it was received, of any kind but an HCS301 |
+| `ask_err_t ask_tx_send_raw(ask_tx_t *handle, const uint16_t *pulses, uint16_t len, uint8_t times)` | The same for pulses. A high and the low after it are 100 us or more and 65.5 ms at most, and none is 0 |
+| `ask_tx_send_nb()`, `ask_tx_send_key_nb()`, `ask_tx_send_raw_nb()`, the same arguments | Start sending, and return at once. The pulses have to stay where they are until it is out |
 | `ask_err_t ask_tx_process(ask_tx_t *handle)` | `ASK_ERR_BUSY` until the code is out, then how it ended |
 | `void ask_tx_irq(ask_tx_t *handle)` | Call it from `HAL_TIM_PeriodElapsedCallback()` for the transmitter's timer |
+| `ask_err_t ask_hcs301_learn(ask_hcs301_t *remote, const ask_rx_data_t *key, uint64_t maker_key)` | Get to know an HCS301 remote from one press |
+| `ask_err_t ask_hcs301_check(ask_hcs301_t *remote, const ask_rx_data_t *key)` | Whether a press is this remote's, and a new one |
 
 | In an `ask_rx_t` | What it is |
 |---|---|
 | `data.code` | The last key, its last bit in bit 0 |
+| `data.protocol` | Its kind, `ASK_PROTOCOL_EV1527`, `ASK_PROTOCOL_HT12E` or `ASK_PROTOCOL_HCS301` |
 | `data.bits` | How many bits it has, and 0 before the first key |
-| `data.unit_us` | Its short pulse in us, a quarter of a bit |
+| `data.unit_us` | Its short pulse in us, a quarter of a bit with an EV1527 and a third with the others |
+| `data.hop` | With `ASK_USE_HCS301` only: the half of its code that changes |
 | `data.held` | The key is still down |
+| `data.held_ms` | How long it was down, so far |
 
 | Macro | What it is |
 |---|---|
@@ -287,23 +435,30 @@ Use a handle from one thread only, and not from an interrupt, apart from `ask_tx
 
 | Error | Means |
 |---|---|
-| `ASK_ERR_NONE` | Done, or from `ask_tx_send_nb()`, started |
+| `ASK_ERR_NONE` | Done, or from an `_nb` call, started |
 | `ASK_ERR_INVALID` | A handle that is not set up, or a value out of range. From `ask_rx_init()` also a channel 1 with no DMA, or one that is not circular or not half word |
 | `ASK_ERR_BUSY` | A code is still going out |
 | `ASK_ERR_HAL` | The HAL refused to start the timer, as when your code started the channel as well |
 | `ASK_ERR_TIMEOUT` | The transmitter's interrupt does not come. The line is low again |
+| `ASK_ERR_REMOTE`, `ASK_ERR_OLD`, `ASK_ERR_AHEAD` | From the two calls for an HCS301, [above](#rolling-codes-of-an-hcs301) |
 
 A `NULL` pointer is a bug in the calling code, so it is not returned as an error: `assert_param()` stops at it, the way the HAL does. That needs **Enable Full Assert** in CubeMX (Project Manager, Code Generator), which defines `USE_FULL_ASSERT`. Turn it on while developing, and a `NULL` lands in `assert_failed()` with the file and line. Without it, nothing checks.
 
 ### What it sends and reads
 
-A bit is 4 units long, high first: 3 units for a 1, and 1 unit for a 0. After the bits comes a pulse of 1 unit and a gap of 31. A receiver that stretches the pulses moves the fall of each one, and the time from rise to rise stays, so that is what a bit is measured by. Every bit of a frame has to be as long as its last one, to a quarter, its high 0.1 to 0.4 of it or 0.6 to 0.9, and the frame has to have a gap at both ends. Then the same frame has to come again.
+| | A bit, in units | A 1 | A 0 | Around the bits |
+|---|---|---|---|---|
+| EV1527 | 4, high first | 3 high, 1 low | 1 high, 3 low | A pulse of 1 and a gap of 31 |
+| HT12E | 3, low first | 2 low, 1 high | 1 low, 2 high | A gap of 36, then a pulse of 1. The gap of an HT6P20 is 23, and of a CAME 47 or 76 |
+| HCS301 | 3, high first | 1 high, 2 low | 2 high, 1 low | 12 pulses, a low of 10, 66 bits with the lowest first, and a gap of 39 |
+
+A receiver that stretches the pulses moves the fall of each one, and the time from rise to rise stays, so that is what a bit is measured by. Every bit of a frame has to be as long as its last one, to a quarter, its high 0.1 to 0.4 of it or 0.6 to 0.9, or for the bits of 3 units 0.1 to 0.45 or 0.55 to 0.9, and the frame has to have a gap at both ends, 6 bits long or more. Then the same frame has to come again.
 
 ---
 
 ## 🧪 Running the tests
 
-The tests run on your PC, not on hardware. They have remotes of both kinds, a receiver that gives noise and bends the pulses, and timers and a DMA of their own that count in us. They read every length and speed of a code, an hour of noise with no press in it, presses out of the noise, loops that come too late, and frames with a bad pulse, a lost start or too many bits. Every pulse that is sent is checked to the us, also with the interrupt late by most of a bit, or never there. The suite is built twice, for the two kinds of DMA. You need cmake and any C compiler, nothing else: [Unity](https://github.com/ThrowTheSwitch/Unity) is vendored into `test/unity/`, so there is nothing to install.
+The tests run on your PC, not on hardware. They have remotes of every kind, a receiver that gives noise and bends the pulses, and timers and a DMA of their own that count in us. They read every length and speed of a code, an hour of noise with no press in it, presses out of the noise, loops that come too late, and frames with a bad pulse, a lost start or too many bits. Every pulse that is sent is checked to the us, also with the interrupt late by most of a bit, or never there. KeeLoq is checked against published examples. The suite is built for the two kinds of DMA, and with each setting turned on and off. You need cmake and any C compiler, nothing else: [Unity](https://github.com/ThrowTheSwitch/Unity) is vendored into `test/unity/`, so there is nothing to install.
 
 One command does everything:
 
@@ -340,7 +495,7 @@ Version 3 is kept as the release [3.0.3](https://github.com/nimaltd/ask/releases
 | `ask_checkChannelLast4Bit(code, ref, 3)` | `(rx.data.code >> 4) == (ref >> 4)`, then `rx.data.code & 0xF` is the key |
 | `ask_checkChannelLast8Bit(code, ref, 3)` | `(rx.data.code >> 8) == (ref >> 8)`, then `rx.data.code & 0xFF` is the key |
 | A code again and again while the key is down | Once for each press, and `rx.data.held` |
-| `ask_config.h` | Nothing. The length and the speed of a code are found by themselves |
+| `ask_config.h`, with the length and the speed of a code | The length and the speed are found by themselves. The file now has the kinds of remotes and the times of a long press |
 
 In CubeMX, the receiver's pin becomes channel 1 of a timer, and the transmitter's a PWM channel.
 
@@ -352,13 +507,17 @@ The [changelog](CHANGELOG.md) lists what is fixed.
 
 **`ASK_ERR_INVALID` from `ask_rx_init()`.** The DMA of channel 1 is missing, its Mode is Normal, or a Data Width is Word. On TIM2 and TIM5 CubeMX chooses Word by itself. Both have to be Half Word.
 
-**No error, and no key comes.** Older CubeMX versions call `MX_DMA_Init()` after the timer's init, which leaves the DMA dead: move it up, before `MX_TIMx_Init()`. Then look at `rx.priv.ring` in the debugger. Numbers that change all the time are the receiver's noise, so the wiring and the DMA are right, and it is the remote: another frequency, or a rolling code. Numbers that stand still are the wiring or the DMA.
+**No error, and no key comes.** Older CubeMX versions call `MX_DMA_Init()` after the timer's init, which leaves the DMA dead: move it up, before `MX_TIMx_Init()`. Then look at `rx.priv.ring` in the debugger. Numbers that change all the time are the receiver's noise, so the wiring and the DMA are right, and it is the remote: another frequency, a rolling code, or a kind that only [`ask_rx_raw()`](#a-remote-of-another-kind) takes. Numbers that stand still are the wiring or the DMA.
 
 **Keys come only from near by.** The antenna, 17.3 cm of straight wire for 433.92 MHz, and the supply: a receiver hears a switching regulator or a display beside it louder than the remote.
 
 **A press is missed now and then.** The loop comes back too late. Something in it takes longer than 50 ms.
 
 **One press gives two.** The remote faded for more than 200 ms and came back.
+
+**A remote is not recognised, and the wiring is right.** For an HCS301, `ASK_USE_HCS301` has to be 1. For any other, try [`ask_rx_raw()`](#a-remote-of-another-kind): if it returns pulses, the remote is of a kind the library has no name for, and can still be played.
+
+**`ASK_ERR_REMOTE` from `ask_hcs301_learn()`.** The manufacturer key is not the one of this remote, or its two halves are the wrong way round.
 
 **`ASK_ERR_TIMEOUT` from sending.** The timer's interrupt is off in NVIC, or `ask_tx_irq()` is not called from `HAL_TIM_PeriodElapsedCallback()`.
 

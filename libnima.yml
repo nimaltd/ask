@@ -7,7 +7,7 @@
 name: ask
 version: 4.0.0
 version_header: src/ask_version.h
-description: Receive and send the codes of 315 and 433 MHz remotes, EV1527, PT2262 and PT2264, with a timer and its DMA, on the STM32 HAL
+description: Receive and send the codes of 315 and 433 MHz remotes, EV1527, PT2262, HT12E, HCS301 and raw pulses, with a timer and its DMA, on the STM32 HAL
 repository: https://github.com/nimaltd/ask
 license: Apache-2.0
 
@@ -48,9 +48,9 @@ stm32:
 # Every file keeps the path it has here, so src/ lands in the user's project
 # just as it sits.
 
-# There is no configuration file: ask has no settings.
 headers:
   - src/ask.h
+  - src/ask_config.h      # replaced on install, its USER CODE section kept
 sources:
   - src/ask.c
 

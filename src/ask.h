@@ -27,8 +27,35 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ask_config.h"
 #include "ask_version.h"
 #include "main.h"
+
+/*
+ * ****************************************************************************************************
+ * Configuration checks
+ * ****************************************************************************************************
+*/
+
+#ifndef ASK_USE_HT12E
+#define ASK_USE_HT12E           1U
+#elif (ASK_USE_HT12E != 0U) && (ASK_USE_HT12E != 1U)
+#error "ASK_USE_HT12E must be 0 or 1"
+#endif
+
+#ifndef ASK_USE_HCS301
+#define ASK_USE_HCS301          0U
+#elif (ASK_USE_HCS301 != 0U) && (ASK_USE_HCS301 != 1U)
+#error "ASK_USE_HCS301 must be 0 or 1"
+#endif
+
+#ifndef ASK_LONG_MS
+#define ASK_LONG_MS             1000U
+#endif
+
+#ifndef ASK_REPEAT_MS
+#define ASK_REPEAT_MS           200U
+#endif
 
 #ifdef __cplusplus
 extern "C"
@@ -45,12 +72,18 @@ extern "C"
 #define ASK_BITS_MIN            8U
 #define ASK_BITS_MAX            32U
 
-/* The unit of a code in us: the short pulse, a quarter of a bit. */
+/* The unit of a code in us: its short pulse. A bit of an EV1527 is 4 of them, and
+   one of an HT12E 3. */
 #define ASK_UNIT_MIN            50U
 #define ASK_UNIT_MAX            1000U
 
-/* Pulses the receiver keeps, a power of two. A frame of 24 bits is 50 of them. */
+/* Pulses the receiver keeps, a power of two. A frame of 24 bits is 50 of them, and one
+   of an HCS301 156. */
+#if (ASK_USE_HCS301 == 1U)
+#define ASK_RING                256U
+#else
 #define ASK_RING                128U
+#endif
 
 /*
  * ****************************************************************************************************
@@ -64,24 +97,58 @@ extern "C"
  */
 typedef enum
 {
-    ASK_ERR_NONE    = 0, /**< Done, or from ask_tx_send_nb(), started.               */
-    ASK_ERR_INVALID = 1, /**< No init, a value out of range, or the DMA set up wrong. */
-    ASK_ERR_BUSY    = 2, /**< A code is still going out.                             */
-    ASK_ERR_HAL     = 3, /**< The HAL refused to start the timer.                    */
-    ASK_ERR_TIMEOUT = 4, /**< The timer's interrupt does not come.                   */
+    ASK_ERR_NONE    = 0, /**< Done, or from an _nb call, started.                      */
+    ASK_ERR_INVALID = 1, /**< No init, a value out of range, or the DMA set up wrong.  */
+    ASK_ERR_BUSY    = 2, /**< A code is still going out.                               */
+    ASK_ERR_HAL     = 3, /**< The HAL refused to start the timer.                      */
+    ASK_ERR_TIMEOUT = 4, /**< The timer's interrupt does not come.                     */
+    ASK_ERR_REMOTE  = 5, /**< HCS301: another remote, or the wrong manufacturer key.   */
+    ASK_ERR_OLD     = 6, /**< HCS301: a press from before, sent again by someone.      */
+    ASK_ERR_AHEAD   = 7, /**< HCS301: many presses were missed. The next one counts.   */
 
 } ask_err_t;
 
 /*****************************************************************************************************/
 /**
- * @brief The last key.
+ * @brief What a key did, from ask_rx_event().
+ */
+typedef enum
+{
+    ASK_EVENT_NONE   = 0, /**< Nothing.                                                 */
+    ASK_EVENT_PRESS  = 1, /**< Pressed.                                                 */
+    ASK_EVENT_CLICK  = 2, /**< Let go before ASK_LONG_MS.                               */
+    ASK_EVENT_LONG   = 3, /**< Held for ASK_LONG_MS, and still held.                    */
+    ASK_EVENT_REPEAT = 4, /**< Still held, ASK_REPEAT_MS after the last LONG or REPEAT. */
+
+} ask_event_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief How a code is sent.
+ */
+typedef enum
+{
+    ASK_PROTOCOL_EV1527 = 1, /**< EV1527, PT2262 and copies. Bits of 4 units, the high first.  */
+    ASK_PROTOCOL_HT12E  = 2, /**< HT12E, HT6P20, CAME, Nice FLO. Bits of 3 units, low first.   */
+    ASK_PROTOCOL_HCS301 = 3, /**< HCS301, a code that changes with every press. Received only. */
+
+} ask_protocol_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief The last key, and all that sending it again needs.
  */
 typedef struct
 {
-    uint32_t code;    /**< The last key, its last bit in bit 0.  */
-    uint16_t unit_us; /**< The unit of the last key in us.       */
-    uint8_t  bits;    /**< Bits in code, 0 before the first key. */
-    bool     held;    /**< The key is still down.                */
+    uint32_t       code;     /**< The last key, its last bit in bit 0.                  */
+#if (ASK_USE_HCS301 == 1U)
+    uint32_t       hop;      /**< HCS301: the half of the code that changes, encrypted. */
+#endif
+    uint32_t       held_ms;  /**< How long it was down, so far.                         */
+    uint16_t       unit_us;  /**< The unit of the last key in us.                       */
+    uint8_t        bits;     /**< Bits in the code, 0 before the first key.             */
+    bool           held;     /**< The key is still down.                                */
+    ask_protocol_t protocol; /**< How it is sent.                                       */
 
 } ask_rx_data_t;
 
@@ -91,13 +158,17 @@ typedef struct
  */
 typedef struct
 {
-    TIM_HandleTypeDef *htim;          /**< The timer, NULL until ask_rx_init() works.           */
-    DMA_HandleTypeDef *hdma;          /**< The DMA of its channel 1.                            */
-    __IO uint16_t     ring[ASK_RING]; /**< The length of each pulse in us, from the DMA.        */
-    uint32_t          last_code;      /**< The code of the last frame.                          */
-    uint32_t          last_tick;      /**< The HAL_GetTick() of the last frame.                 */
-    uint8_t           last_bits;      /**< Bits in last_code, 0 once no frame came for a while. */
-    uint8_t           next;           /**< The next pulse of ring to look at.                   */
+    TIM_HandleTypeDef *htim;          /**< The timer, NULL until ask_rx_init() works.          */
+    DMA_HandleTypeDef *hdma;          /**< The DMA of its channel 1.                           */
+    __IO uint16_t     ring[ASK_RING]; /**< The length of each pulse in us, from the DMA.       */
+    ask_rx_data_t     last;           /**< The last frame. No bits once none came for a while. */
+    uint32_t          last_tick;      /**< The HAL_GetTick() of the last frame.                */
+    uint32_t          press_tick;     /**< The HAL_GetTick() of the last press.                */
+    uint32_t          event_ms;       /**< The held_ms of the next LONG or REPEAT.             */
+    uint16_t          raw_run;        /**< Pulses since the last gap, for ask_rx_raw().        */
+    uint16_t          raw_len;        /**< Pulses it has put into the caller's memory.         */
+    uint8_t           next;           /**< The next pulse of ring to look at.                  */
+    bool              was_long;       /**< The last press has had its LONG.                    */
 
 } ask_rx_priv_t;
 
@@ -118,17 +189,20 @@ typedef struct
  */
 typedef struct
 {
-    TIM_HandleTypeDef *htim;   /**< The timer, NULL until ask_tx_init() works.   */
-    uint32_t          channel; /**< Its channel, TIM_CHANNEL_1 to TIM_CHANNEL_4. */
-    uint32_t          code;    /**< The code going out.                          */
-    uint32_t          start;   /**< The HAL_GetTick() it started at.             */
-    uint32_t          limit;   /**< The ms after which it is stuck.              */
-    uint16_t          unit_us; /**< Its unit in us.                              */
-    uint8_t           bits;    /**< Its bits.                                    */
-    __IO uint8_t      slot;    /**< The bit time of the frame to hand out next.  */
-    __IO uint16_t     frames;  /**< Frames left to hand out.                     */
-    __IO bool         busy;    /**< A code is going out.                         */
-    ask_err_t         result;  /**< How the last one ended.                      */
+    TIM_HandleTypeDef *htim;    /**< The timer, NULL until ask_tx_init() works.    */
+    const uint16_t    *raw;     /**< The pulses going out, or NULL for a code.     */
+    uint32_t          channel;  /**< Its channel, TIM_CHANNEL_1 to TIM_CHANNEL_4.  */
+    uint32_t          code;     /**< The code going out.                           */
+    uint32_t          start;    /**< The HAL_GetTick() it started at.              */
+    uint32_t          limit;    /**< The ms after which it is stuck.               */
+    ask_protocol_t    protocol; /**< How the code is sent.                         */
+    uint16_t          unit_us;  /**< Its unit in us.                               */
+    uint16_t          pairs;    /**< Pairs of a high and a low in a frame.         */
+    __IO uint16_t     pair;     /**< The pair of the frame to hand out next.       */
+    __IO uint16_t     frames;   /**< Frames left to hand out.                      */
+    __IO bool         ending;   /**< The last pair is out, and the line stays low. */
+    __IO bool         busy;     /**< A code is going out.                          */
+    ask_err_t         result;   /**< How the last one ended.                       */
 
 } ask_tx_priv_t;
 
@@ -142,6 +216,21 @@ typedef struct
 
 } ask_tx_t;
 
+#if (ASK_USE_HCS301 == 1U)
+/*****************************************************************************************************/
+/**
+ * @brief An HCS301 remote you know, from ask_hcs301_learn(). Keep it in flash, one for each remote.
+ */
+typedef struct
+{
+    uint64_t key;     /**< Its own key.                                          */
+    uint32_t serial;  /**< Its serial number, 28 bits.                           */
+    uint16_t counter; /**< The number of its last press.                         */
+    uint16_t next;    /**< After a press too far ahead, the number to come next. */
+
+} ask_hcs301_t;
+
+#endif
 /*
  * ****************************************************************************************************
  * Public function prototypes
@@ -162,22 +251,58 @@ bool ask_rx_read(ask_rx_t *handle);
 
 /*****************************************************************************************************/
 /**
+ * @brief Say what the key did: PRESS, CLICK, LONG, REPEAT. Call it in place of ask_rx_read().
+ */
+ask_event_t ask_rx_event(ask_rx_t *handle);
+
+/*****************************************************************************************************/
+/**
+ * @brief Record a remote of an unknown kind, pulse by pulse. Call it in place of ask_rx_read().
+ */
+uint16_t ask_rx_raw(ask_rx_t *handle, uint16_t *pulses, uint16_t size);
+
+/*****************************************************************************************************/
+/**
  * @brief Set up a transmitter, on a PWM channel of a timer of its own, and hold it silent.
  */
 ask_err_t ask_tx_init(ask_tx_t *handle, TIM_HandleTypeDef *htim, uint16_t mhz, uint32_t channel);
 
 /*****************************************************************************************************/
 /**
- * @brief Send a code, and return once it is out. 8 times with a unit of 350 us take 0.4 s.
+ * @brief Send a code as an EV1527, and return once it is out. 8 times with 350 us take 0.4 s.
  */
 ask_err_t ask_tx_send(ask_tx_t *handle, uint32_t code, uint8_t bits, uint16_t unit_us, uint8_t times);
 
 /*****************************************************************************************************/
 /**
- * @brief Start sending a code and return at once. ask_tx_process() says when it is out.
+ * @brief Start sending a code as an EV1527 and return at once. ask_tx_process() follows it.
  */
 ask_err_t ask_tx_send_nb(ask_tx_t *handle, uint32_t code, uint8_t bits, uint16_t unit_us,
                          uint8_t times);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send a key as it was received, or one filled in by hand, and return once it is out.
+ */
+ask_err_t ask_tx_send_key(ask_tx_t *handle, const ask_rx_data_t *key, uint8_t times);
+
+/*****************************************************************************************************/
+/**
+ * @brief Start sending a key and return at once. ask_tx_process() says when it is out.
+ */
+ask_err_t ask_tx_send_key_nb(ask_tx_t *handle, const ask_rx_data_t *key, uint8_t times);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send pulses, as ask_rx_raw() recorded them, and return once they are out.
+ */
+ask_err_t ask_tx_send_raw(ask_tx_t *handle, const uint16_t *pulses, uint16_t len, uint8_t times);
+
+/*****************************************************************************************************/
+/**
+ * @brief Start sending pulses and return at once. They have to stay where they are until it is out.
+ */
+ask_err_t ask_tx_send_raw_nb(ask_tx_t *handle, const uint16_t *pulses, uint16_t len, uint8_t times);
 
 /*****************************************************************************************************/
 /**
@@ -191,6 +316,20 @@ ask_err_t ask_tx_process(ask_tx_t *handle);
  */
 void ask_tx_irq(ask_tx_t *handle);
 
+#if (ASK_USE_HCS301 == 1U)
+/*****************************************************************************************************/
+/**
+ * @brief Get to know an HCS301 remote from one press, with the key of its manufacturer.
+ */
+ask_err_t ask_hcs301_learn(ask_hcs301_t *remote, const ask_rx_data_t *key, uint64_t maker_key);
+
+/*****************************************************************************************************/
+/**
+ * @brief Say whether a press is this remote's and a new one. After a good one, save the remote.
+ */
+ask_err_t ask_hcs301_check(ask_hcs301_t *remote, const ask_rx_data_t *key);
+
+#endif
 #ifdef __cplusplus
 }
 #endif

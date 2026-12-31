@@ -14,13 +14,22 @@ with its new one, under "Coming from version 3".
   into a ring, and `ask_rx_read()`, called on every pass of the loop, finds the codes
   in it. Version 3 took an interrupt for every edge, and a receiver gives noise all
   day.
-- **A timer sends**, in PWM, one bit for each period. `ask_tx_send()` waits through
+- **A timer sends**, in PWM, one pulse and the low after it for each period. `ask_tx_send()` waits through
   osal, so with an RTOS the other threads run. `ask_tx_send_nb()` returns at once,
   and `ask_tx_process()` says when the code is out.
 - **One press is told once.** `ask_rx_read()` is true for it, and `held` says whether
   the key is still down.
+- **Clicks, long presses and repeats**, from `ask_rx_event()`, with their times in
+  `ask_config.h`, and `held_ms` says how long a key was down.
+- **More remotes**: HT12E, HT6P20, CAME and Nice FLO beside EV1527 and PT2262, and
+  `data.protocol` says which kind a key is. `ask_tx_send_key()` sends it again.
+- **Rolling codes of HCS301 remotes**, with `ASK_USE_HCS301`: the serial number and the
+  keys, and with the key of the manufacturer `ask_hcs301_check()` says whether a press
+  is new or a recording.
+- **Any other remote as raw pulses**: `ask_rx_raw()` records it into memory of yours, and
+  `ask_tx_send_raw()` plays it.
 - A code is one number of 8 to 32 bits, with its length and its speed found by
-  themselves. It was 3 bytes, or what `ask_config.h` said, and that file is gone.
+  themselves. It was 3 bytes, or what `ask_config.h` said.
 - Receiving and sending are apart, `ask_rx_t` and `ask_tx_t`, each on a timer of its
   own, so a project can have one, the other or both.
 - Errors are an `ask_err_t`, not a `bool`.
