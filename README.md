@@ -516,6 +516,37 @@ Use a handle from one thread only, and not from an interrupt, apart from `ask_tx
 
 A `NULL` pointer is a bug in the calling code, so it is not returned as an error: `assert_param()` stops at it, the way the HAL does. That needs **Enable Full Assert** in CubeMX (Project Manager, Code Generator), which defines `USE_FULL_ASSERT`. Turn it on while developing, and a `NULL` lands in `assert_failed()` with the file and line. Without it, nothing checks.
 
+### How it works
+
+**Receiving.** The timer measures how long the line stays high and how long low, and the DMA writes that down. `ask_rx_init()` sets the timer up for it:
+
+| Part of the timer | Set to | What it does |
+|---|---|---|
+| Prescaler | The clock in MHz, less 1 | It counts in us |
+| Period | 65535 | The longest pulse it can measure, 65.5 ms |
+| Input filter | 64, 256 or 1024 clocks, 4 to 32 us | A shorter spike is no edge |
+| Slave mode | Reset, on every edge of channel 1 (`TI1F_ED`) | Each edge, rising or falling, sets the count back to 0 |
+| Channel 1 | Captures on that same edge (`TRC`) | It keeps the count from just before: how long the pulse was that ended here |
+| DMA | Circular, half word | It writes that number into `rx.priv.ring`, 128 places, or 256 with an HCS301 or a Somfy |
+
+There is no interrupt in it, and the CPU does nothing until you call `ask_rx_read()`. What is in the ring then is a high, a low, a high and so on, in us. The end of a frame from an EV1527 with a short pulse of 350 us, its last two bits a 1 and a 0:
+
+```
+1050  350   350  1050   350  10850
+ a 1         a 0        pulse  gap
+```
+
+`ask_rx_read()` goes through what is new, and:
+
+1. **Finds a gap**, a time 8 times as long as the one before it or more: 10850 after 350. A gap is low, so from here it knows which numbers are highs.
+2. **Reads back from it**, two numbers for each bit. A high and its low together are one bit, 1400 us for every bit of this remote. The high is 1050 of it, three quarters, so a 1, or 350, one quarter, so a 0. Only the share counts, which is why the speed of a remote is no setting.
+3. **Stops at the gap before**, and what it has by then is the code. A bit that is too long, too short or neither a 1 nor a 0 ends it, and there is no code.
+4. **Waits for the same frame again.** Two in a row are a press, and the frames after that keep `held` true. For a Somfy one is enough, as it has a checksum.
+
+The other kinds of remotes start from the same gap, each with a reader of its own.
+
+**Sending.** The timer makes a PWM, and each period of it is one high and the low after it. For a 1 of 350 us that is a period of 1400 us with 1050 of it high: 1399 in ARR and 1050 in CCR. Both are preloaded, so the timer takes them only when the period under way ends. `ask_tx_irq()` runs once in each period and puts the next pair in. It has until the end of the period for that, so a late interrupt does not bend a pulse.
+
 ### What it sends and reads
 
 | | A bit, in units | A 1 | A 0 | Around the bits |
