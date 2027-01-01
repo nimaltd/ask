@@ -115,7 +115,7 @@ In CubeMX, for TIM1 to TIM5, TIM8 or TIM15, whichever your MCU has. A small one 
 
 1. **Clock Source**: Internal Clock. **Channel 1**: Input Capture direct mode
 2. **DMA Settings**: **Add** `TIMx_CH1`. Mode **Circular**, Direction **Peripheral To Memory**, **Increment Address** for the memory only, Data Width **Half Word** for both. TIM2 and TIM5 start at Word on many families: change it
-3. On an H5, H7RS, N6, U3, U5 or WBA, which have a GPDMA: a channel with the request `TIMx_CH1`, **Circular Mode** on, source and destination **Half Word**, and only the destination address incremented. Both widths start at Byte: change them
+3. On an H5, H7RS, N6, U3, U5 or WBA, which have a GPDMA: a channel with the request `TIMx_CH1`, **Circular Mode** on, source and destination **Half Word**, and only the destination address incremented. CubeMX starts with Byte for both and with no increment: change them
 
 Everything else on the page can stay as it is: `ask_rx_init()` sets the prescaler, the period, the filter and what the edges do. The timer is the receiver's alone.
 
@@ -508,7 +508,7 @@ Use a handle from one thread only, and not from an interrupt, apart from `ask_tx
 | Error | Means |
 |---|---|
 | `ASK_ERR_NONE` | Done, or from an `_nb` call, started |
-| `ASK_ERR_INVALID` | A handle that is not set up, or a value out of range. From `ask_rx_init()` also a channel 1 with no DMA, or one that is not circular or not half word |
+| `ASK_ERR_INVALID` | A handle that is not set up, or a value out of range. From `ask_rx_init()` also a channel 1 with no DMA, or one not set up as above: Circular, Peripheral To Memory, the memory incremented, Half Word for both |
 | `ASK_ERR_BUSY` | A code is still going out |
 | `ASK_ERR_HAL` | The HAL refused to start the timer, as when your code started the channel as well |
 | `ASK_ERR_TIMEOUT` | The transmitter's interrupt does not come. The line is low again |
@@ -609,7 +609,7 @@ The [changelog](CHANGELOG.md) lists what is fixed.
 
 ## 🛠️ Troubleshooting
 
-**`ASK_ERR_INVALID` from `ask_rx_init()`.** The DMA of channel 1 is missing, its Mode is Normal, or a Data Width is not Half Word. Both have to be. CubeMX starts TIM2 and TIM5 at Word by itself, and a GPDMA at Byte.
+**`ASK_ERR_INVALID` from `ask_rx_init()`.** The DMA of channel 1 is missing, its Mode is Normal, a Data Width is not Half Word, or the address in memory is not incremented. Both widths have to be Half Word. CubeMX starts TIM2 and TIM5 at Word by itself, and a GPDMA at Byte and with no increment.
 
 **No error, and no key comes.** Older CubeMX versions call `MX_DMA_Init()` after the timer's init, which leaves the DMA dead: move it up, before `MX_TIMx_Init()`. Then look at `rx.priv.ring` in the debugger. Numbers that change all the time are the receiver's noise, so the wiring and the DMA are right, and it is the remote: another frequency, a rolling code, or a kind that only [`ask_rx_raw()`](#a-remote-of-another-kind) takes. Numbers that stand still are the wiring or the DMA.
 

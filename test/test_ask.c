@@ -834,8 +834,11 @@ void setUp(void)
 
     rx_node.LinkRegisters[NODE_CTR1_DEFAULT_OFFSET] =
         DMA_SRC_DATAWIDTH_HALFWORD | DMA_DEST_DATAWIDTH_HALFWORD | DMA_DINC_INCREMENTED;
+    rx_node.LinkRegisters[NODE_CTR2_DEFAULT_OFFSET] = DMA_PERIPH_TO_MEMORY;
 #else
     rx_dma.Init.Mode                = DMA_CIRCULAR;
+    rx_dma.Init.Direction           = DMA_PERIPH_TO_MEMORY;
+    rx_dma.Init.MemInc              = DMA_MINC_ENABLE;
     rx_dma.Init.PeriphDataAlignment = DMA_PDATAALIGN_HALFWORD;
     rx_dma.Init.MemDataAlignment    = DMA_MDATAALIGN_HALFWORD;
 #endif
@@ -976,6 +979,18 @@ static void test_rx_init_refuses_what_cannot_work(void)
         DMA_SRC_DATAWIDTH_WORD | DMA_DEST_DATAWIDTH_HALFWORD | DMA_DINC_INCREMENTED;
     TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
 
+    /* An address that stands still, as CubeMX starts it, and the wrong direction. */
+    rx_node.LinkRegisters[NODE_CTR1_DEFAULT_OFFSET] =
+        DMA_SRC_DATAWIDTH_HALFWORD | DMA_DEST_DATAWIDTH_HALFWORD;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
+    rx_node.LinkRegisters[NODE_CTR1_DEFAULT_OFFSET] =
+        DMA_SRC_DATAWIDTH_HALFWORD | DMA_DEST_DATAWIDTH_HALFWORD | DMA_DINC_INCREMENTED;
+    rx_node.LinkRegisters[NODE_CTR2_DEFAULT_OFFSET] = DMA_CTR2_DREQ;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
+    rx_node.LinkRegisters[NODE_CTR2_DEFAULT_OFFSET] = DMA_CTR2_SWREQ;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
+    rx_node.LinkRegisters[NODE_CTR2_DEFAULT_OFFSET] = DMA_PERIPH_TO_MEMORY;
+
     /* A list with nothing in it, and none. */
     rx_list.Head = NULL;
     TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
@@ -989,6 +1004,12 @@ static void test_rx_init_refuses_what_cannot_work(void)
     TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
     rx_dma.Init.MemDataAlignment    = DMA_MDATAALIGN_HALFWORD;
     rx_dma.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
+    rx_dma.Init.PeriphDataAlignment = DMA_PDATAALIGN_HALFWORD;
+    rx_dma.Init.MemInc              = DMA_MINC_DISABLE;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
+    rx_dma.Init.MemInc    = DMA_MINC_ENABLE;
+    rx_dma.Init.Direction = DMA_MEMORY_TO_PERIPH;
     TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
 #endif
 

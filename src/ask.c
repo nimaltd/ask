@@ -881,17 +881,20 @@ static bool ask_rx_dma_ok(const DMA_HandleTypeDef *hdma)
     if (hdma != NULL)
     {
 #if defined(DMA_CBR1_BNDT)
-        /* A GPDMA goes round as a linked list, and its widths are in the list. CubeMX
-           starts them at a byte, which would keep half of each pulse. */
+        /* A GPDMA goes round as a linked list, and its setup is in the list. CubeMX starts
+           with bytes, which would keep half of each pulse, and an address that stands still. */
         ok = (hdma->Mode == DMA_LINKEDLIST_CIRCULAR) && (hdma->LinkedListQueue != NULL) &&
              (hdma->LinkedListQueue->Head != NULL) &&
              ((hdma->LinkedListQueue->Head->LinkRegisters[NODE_CTR1_DEFAULT_OFFSET] &
-               (DMA_CTR1_SDW_LOG2 | DMA_CTR1_DDW_LOG2)) ==
-              (DMA_SRC_DATAWIDTH_HALFWORD | DMA_DEST_DATAWIDTH_HALFWORD));
+               (DMA_CTR1_SDW_LOG2 | DMA_CTR1_DDW_LOG2 | DMA_CTR1_DINC)) ==
+              (DMA_SRC_DATAWIDTH_HALFWORD | DMA_DEST_DATAWIDTH_HALFWORD | DMA_DINC_INCREMENTED)) &&
+             ((hdma->LinkedListQueue->Head->LinkRegisters[NODE_CTR2_DEFAULT_OFFSET] &
+               (DMA_CTR2_DREQ | DMA_CTR2_SWREQ)) == DMA_PERIPH_TO_MEMORY);
 #else
         /* Both widths: with its FIFO off, the DMA of an F2, F4, F7 or H7 writes as wide as
            it reads, and a word would go past the end of the ring. */
-        ok = (hdma->Init.Mode == DMA_CIRCULAR) &&
+        ok = (hdma->Init.Mode == DMA_CIRCULAR) && (hdma->Init.Direction == DMA_PERIPH_TO_MEMORY) &&
+             (hdma->Init.MemInc == DMA_MINC_ENABLE) &&
              (hdma->Init.PeriphDataAlignment == DMA_PDATAALIGN_HALFWORD) &&
              (hdma->Init.MemDataAlignment == DMA_MDATAALIGN_HALFWORD);
 #endif
