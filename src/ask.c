@@ -266,6 +266,10 @@ ask_err_t ask_rx_init(ask_rx_t *handle, TIM_HandleTypeDef *htim, uint16_t mhz)
             break;
         }
 
+        /* The HAL turned the DMA's interrupts on, two for each round of the ring. The
+           place it writes to is enough here. */
+        __HAL_DMA_DISABLE_IT(handle->priv.hdma, DMA_IT_HT | DMA_IT_TC);
+
         handle->priv.htim = htim;
         err               = ASK_ERR_NONE;
     }
@@ -877,10 +881,18 @@ static bool ask_rx_dma_ok(const DMA_HandleTypeDef *hdma)
     if (hdma != NULL)
     {
 #if defined(DMA_CBR1_BNDT)
-        /* A GPDMA goes round as a linked list, and its width is in the list. */
-        ok = (hdma->Mode == DMA_LINKEDLIST_CIRCULAR);
+        /* A GPDMA goes round as a linked list, and its widths are in the list. CubeMX
+           starts them at a byte, which would keep half of each pulse. */
+        ok = (hdma->Mode == DMA_LINKEDLIST_CIRCULAR) && (hdma->LinkedListQueue != NULL) &&
+             (hdma->LinkedListQueue->Head != NULL) &&
+             ((hdma->LinkedListQueue->Head->LinkRegisters[NODE_CTR1_DEFAULT_OFFSET] &
+               (DMA_CTR1_SDW_LOG2 | DMA_CTR1_DDW_LOG2)) ==
+              (DMA_SRC_DATAWIDTH_HALFWORD | DMA_DEST_DATAWIDTH_HALFWORD));
 #else
+        /* Both widths: with its FIFO off, the DMA of an F2, F4, F7 or H7 writes as wide as
+           it reads, and a word would go past the end of the ring. */
         ok = (hdma->Init.Mode == DMA_CIRCULAR) &&
+             (hdma->Init.PeriphDataAlignment == DMA_PDATAALIGN_HALFWORD) &&
              (hdma->Init.MemDataAlignment == DMA_MDATAALIGN_HALFWORD);
 #endif
     }
@@ -951,7 +963,9 @@ static bool ask_rx_take(ask_rx_t *handle)
 #if (ASK_USE_SOMFY == 1U)
             found = found || ask_rx_decode_somfy(handle, i, &key);
 #endif
-            pressed = found && ask_rx_frame(handle, &key);
+            /* No remote is slower than ASK_UNIT_MAX. A GSM phone nearby is, with a pulse every
+               4615 us, which would be bits of 0 and a unit of 1154. */
+            pressed = found && (key.unit_us <= ASK_UNIT_MAX) && ask_rx_frame(handle, &key);
         }
     }
 

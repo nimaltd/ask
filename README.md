@@ -6,7 +6,7 @@
 
 Receive and send the codes of 315 and 433 MHz remotes, written in C for the STM32 HAL: EV1527, PT2262, HT12E, HT6P20, CAME, Nice FLO and those like them, the rolling codes of HCS301, the blinds and awnings of Somfy RTS, and any other remote as raw pulses.
 
-A timer and its DMA take every pulse of the receiver in hardware, so the noise these receivers give all day costs the CPU no interrupt. It works on any STM32 family with a DMA, bare metal or with an RTOS.
+A timer and its DMA take every pulse of the receiver in hardware, so the noise these receivers give all day costs the CPU no interrupt. It is for every STM32 family with the HAL, from a Cortex-M0 up, bare metal or with an RTOS.
 
 ---
 
@@ -20,7 +20,7 @@ A timer and its DMA take every pulse of the receiver in hardware, so the noise t
 - HCS301 remotes: the serial number and the keys as they are, and with the key of their manufacturer whether a press is new or a recording. Off until you turn it on
 - Somfy RTS both ways: know the buttons of its remotes, or be a remote of your own that its motors learn. Off until you turn it on
 - Codes of 8 to 32 bits at any speed, a short pulse of 50 us to 1 ms, found by itself
-- A code counts only when it comes twice in a row, as every remote sends it, so noise is not taken for a key. A Somfy frame has a checksum and counts at once
+- A code counts only when it comes twice in a row, as every remote sends it, so noise is not taken for a key, nor is a GSM phone nearby. A Somfy frame has a checksum and counts at once
 - Receivers that stretch or shrink the pulses, as the cheap ones do, are read all the same
 - Each half stands alone: only receiving, only sending, or both, each on a timer of its own
 - Five settings, in `ask_config.h`: three kinds of remotes to turn on or off, when a press is a long one, and how fast it repeats. An update keeps them
@@ -111,15 +111,15 @@ The remote, the receiver and the transmitter have to be for the same frequency. 
 
 ### For receiving
 
-In CubeMX, for TIM1 to TIM5, TIM8 or TIM15, whichever your MCU has:
+In CubeMX, for TIM1 to TIM5, TIM8 or TIM15, whichever your MCU has. A small one has them too: TIM1 or TIM3 on an F030, G0 or C0, and TIM2 on an L0. When CubeMX offers no `TIMx_CH1` for the DMA, take another of them. Only the STM32WB05, WB06 and WB07 have none at all, and can only send.
 
 1. **Clock Source**: Internal Clock. **Channel 1**: Input Capture direct mode
 2. **DMA Settings**: **Add** `TIMx_CH1`. Mode **Circular**, Direction **Peripheral To Memory**, **Increment Address** for the memory only, Data Width **Half Word** for both. TIM2 and TIM5 start at Word on many families: change it
-3. On an H5, U5 or another MCU with a GPDMA: a channel with the request `TIMx_CH1`, **Circular Mode** on, source and destination Half Word, and only the destination address incremented
+3. On an H5, H7RS, N6, U3, U5 or WBA, which have a GPDMA: a channel with the request `TIMx_CH1`, **Circular Mode** on, source and destination **Half Word**, and only the destination address incremented. Both widths start at Byte: change them
 
 Everything else on the page can stay as it is: `ask_rx_init()` sets the prescaler, the period, the filter and what the edges do. The timer is the receiver's alone.
 
-On an F7 or H7 with the data cache on, the DMA and the CPU can see different copies of the memory. Keep the `ask_rx_t` where the cache does not reach, or turn the cache off. On an H7, DMA1 and DMA2 cannot reach the DTCM RAM at `0x20000000`, so keep it in AXI SRAM at `0x24000000` or higher.
+On an F7, H7, H7RS or N6 with the data cache on, the DMA and the CPU can see different copies of the memory. Keep the `ask_rx_t` where the cache does not reach, or turn the cache off. On an H7, DMA1 and DMA2 cannot reach the DTCM RAM at `0x20000000`, so keep it in AXI SRAM at `0x24000000` or higher.
 
 ### For sending
 
@@ -529,7 +529,7 @@ A `NULL` pointer is a bug in the calling code, so it is not returned as an error
 | Channel 1 | Captures on that same edge (`TRC`) | It keeps the count from just before: how long the pulse was that ended here |
 | DMA | Circular, half word | It writes that number into `rx.priv.ring`, 128 places, or 256 with an HCS301 or a Somfy |
 
-There is no interrupt in it, and the CPU does nothing until you call `ask_rx_read()`. What is in the ring then is a high, a low, a high and so on, in us. The end of a frame from an EV1527 with a short pulse of 350 us, its last two bits a 1 and a 0:
+There is no interrupt in it, as the library turns off the two the HAL asks of the DMA, and the CPU does nothing until you call `ask_rx_read()`. What is in the ring then is a high, a low, a high and so on, in us. The end of a frame from an EV1527 with a short pulse of 350 us, its last two bits a 1 and a 0:
 
 ```
 1050  350   350  1050   350  10850
@@ -609,7 +609,7 @@ The [changelog](CHANGELOG.md) lists what is fixed.
 
 ## 🛠️ Troubleshooting
 
-**`ASK_ERR_INVALID` from `ask_rx_init()`.** The DMA of channel 1 is missing, its Mode is Normal, or a Data Width is Word. On TIM2 and TIM5 CubeMX chooses Word by itself. Both have to be Half Word.
+**`ASK_ERR_INVALID` from `ask_rx_init()`.** The DMA of channel 1 is missing, its Mode is Normal, or a Data Width is not Half Word. Both have to be. CubeMX starts TIM2 and TIM5 at Word by itself, and a GPDMA at Byte.
 
 **No error, and no key comes.** Older CubeMX versions call `MX_DMA_Init()` after the timer's init, which leaves the DMA dead: move it up, before `MX_TIMx_Init()`. Then look at `rx.priv.ring` in the debugger. Numbers that change all the time are the receiver's noise, so the wiring and the DMA are right, and it is the remote: another frequency, a rolling code, or a kind that only [`ask_rx_raw()`](#a-remote-of-another-kind) takes. Numbers that stand still are the wiring or the DMA.
 

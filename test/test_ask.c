@@ -73,6 +73,10 @@ static uint32_t pauses;
 static TIM_TypeDef            rx_tim;
 static TIM_HandleTypeDef      rx_htim;
 static DMA_HandleTypeDef      rx_dma;
+#if defined(STUB_GPDMA)
+static DMA_QListTypeDef       rx_list;
+static DMA_NodeTypeDef        rx_node;
+#endif
 static DMA_Channel_TypeDef    rx_channel;
 static uint16_t               *ring;
 static uint32_t               ring_len;
@@ -440,6 +444,9 @@ HAL_StatusTypeDef HAL_TIM_IC_Start_DMA(TIM_HandleTypeDef *htim, uint32_t Channel
         status   = HAL_OK;
         ring     = (uint16_t *)(void *)pData;
         ring_pos = 0U;
+
+        /* As the HAL does it, asked for or not. */
+        rx_channel.CCR = DMA_IT_TC | DMA_IT_HT | DMA_IT_DTE;
 
 #if defined(STUB_GPDMA)
         /* Bytes, and bits above the counter that are not its own. */
@@ -821,10 +828,16 @@ void setUp(void)
     rx_htim.hdma[TIM_DMA_ID_CC1] = &rx_dma;
     rx_dma.Instance              = &rx_channel;
 #if defined(STUB_GPDMA)
-    rx_dma.Mode = DMA_LINKEDLIST_CIRCULAR;
+    rx_dma.Mode            = DMA_LINKEDLIST_CIRCULAR;
+    rx_dma.LinkedListQueue = &rx_list;
+    rx_list.Head           = &rx_node;
+
+    rx_node.LinkRegisters[NODE_CTR1_DEFAULT_OFFSET] =
+        DMA_SRC_DATAWIDTH_HALFWORD | DMA_DEST_DATAWIDTH_HALFWORD | DMA_DINC_INCREMENTED;
 #else
-    rx_dma.Init.Mode             = DMA_CIRCULAR;
-    rx_dma.Init.MemDataAlignment = DMA_MDATAALIGN_HALFWORD;
+    rx_dma.Init.Mode                = DMA_CIRCULAR;
+    rx_dma.Init.PeriphDataAlignment = DMA_PDATAALIGN_HALFWORD;
+    rx_dma.Init.MemDataAlignment    = DMA_MDATAALIGN_HALFWORD;
 #endif
 
     tx_htim.Instance = &tx_tim;
@@ -910,6 +923,9 @@ static void test_rx_init_sets_the_timer_up(void)
     TEST_ASSERT_EQUAL_UINT32(slave.TriggerFilter, input.ICFilter);
     TEST_ASSERT_EQUAL_UINT32(ASK_RING, ring_len);
     TEST_ASSERT_EQUAL_PTR(rx.priv.ring, ring);
+
+    /* No interrupt for a round of the ring. The one for an error stays. */
+    TEST_ASSERT_EQUAL_HEX32(DMA_IT_DTE, rx_channel.CCR);
     TEST_ASSERT_FALSE(rx.data.held);
     TEST_ASSERT_EQUAL_UINT8(0U, rx.data.bits);
 }
@@ -947,11 +963,32 @@ static void test_rx_init_refuses_what_cannot_work(void)
     TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
     rx_dma.Mode = 0x80U;
     TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
+
+    /* The widths CubeMX starts with, and one of the two forgotten. */
+    rx_dma.Mode = DMA_LINKEDLIST_CIRCULAR;
+    rx_node.LinkRegisters[NODE_CTR1_DEFAULT_OFFSET] =
+        DMA_SRC_DATAWIDTH_BYTE | DMA_DEST_DATAWIDTH_BYTE | DMA_DINC_INCREMENTED;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
+    rx_node.LinkRegisters[NODE_CTR1_DEFAULT_OFFSET] =
+        DMA_SRC_DATAWIDTH_HALFWORD | DMA_DEST_DATAWIDTH_WORD | DMA_DINC_INCREMENTED;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
+    rx_node.LinkRegisters[NODE_CTR1_DEFAULT_OFFSET] =
+        DMA_SRC_DATAWIDTH_WORD | DMA_DEST_DATAWIDTH_HALFWORD | DMA_DINC_INCREMENTED;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
+
+    /* A list with nothing in it, and none. */
+    rx_list.Head = NULL;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
+    rx_dma.LinkedListQueue = NULL;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
 #else
     rx_dma.Init.Mode = DMA_NORMAL;
     TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
     rx_dma.Init.Mode             = DMA_CIRCULAR;
     rx_dma.Init.MemDataAlignment = DMA_MDATAALIGN_WORD;
+    TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
+    rx_dma.Init.MemDataAlignment    = DMA_MDATAALIGN_HALFWORD;
+    rx_dma.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
     TEST_ASSERT_EQUAL_INT(ASK_ERR_INVALID, ask_rx_init(&rx, &rx_htim, 48U));
 #endif
 
@@ -1337,6 +1374,33 @@ static void test_an_hour_of_noise_is_no_press(void)
     noise(3600U * SECOND);
     TEST_ASSERT_EQUAL_UINT32(0U, presses);
     TEST_ASSERT_FALSE(rx.data.held);
+}
+
+static void test_a_phone_nearby_is_no_press(void)
+{
+    /* A GSM phone sends a pulse of 577 us every 4615, one of 1154 for data, and every other
+       time in a quiet call. Eight and then a pause look like 8 bits of 0, 1154 us a unit. */
+    static const uint32_t pulses[][2] = { { 577U, 4615U }, { 1154U, 4615U }, { 577U, 9231U } };
+
+    rx_ready();
+
+    for (uint32_t i = 0U; i < 3U; i++)
+    {
+        for (uint32_t bursts = 9U; bursts <= 26U; bursts++)
+        {
+            run(60U * MS);
+            for (uint32_t sent = 1U; sent <= (4U * bursts); sent++)
+            {
+                air(pulses[i][0], pulses[i][1] - pulses[i][0]);
+                if ((sent % bursts) == 0U)
+                {
+                    run(60U * MS);
+                }
+            }
+        }
+    }
+
+    TEST_ASSERT_EQUAL_UINT32(0U, presses);
 }
 
 static void test_a_press_out_of_the_noise(void)
@@ -3082,6 +3146,7 @@ int main(void)
     RUN_TEST(test_a_long_pulse_before_the_gap_is_no_end);
     RUN_TEST(test_pulses_too_short_for_a_code);
     RUN_TEST(test_an_hour_of_noise_is_no_press);
+    RUN_TEST(test_a_phone_nearby_is_no_press);
     RUN_TEST(test_a_press_out_of_the_noise);
     RUN_TEST(test_a_loop_that_comes_late);
     RUN_TEST(test_a_loop_so_late_that_the_ring_went_round);
